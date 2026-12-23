@@ -10,7 +10,7 @@ from app.core.config import umass_today
 from app.core.database import get_db
 from app.core.nutrition import goal_to_targets
 from app.models import DietaryConstraint, DietHistory, Goal, User
-from app.schemas import CustomGoalUpdate, FoodLogCreate, UserProfileCreate
+from app.schemas import CustomGoalUpdate, FoodLogCreate, ProfilePreferencesPatch, UserProfileCreate
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -420,3 +420,121 @@ def get_weekly_trend(
         "targets": {"calories": cal_target, "protein": protein_target},
         "streak_days": streak,
     }
+
+
+def _merge_string_list(existing: list[str], to_add: list[str], to_remove: list[str]) -> list[str]:
+    remove_lower = {r.strip().lower() for r in to_remove if r and r.strip()}
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in existing:
+        clean = item.strip()
+        if not clean:
+            continue
+        low = clean.lower()
+        if low in remove_lower or low in seen:
+            continue
+        seen.add(low)
+        result.append(clean)
+    for item in to_add:
+        clean = item.strip()
+        if not clean:
+            continue
+        low = clean.lower()
+        if low in remove_lower or low in seen:
+            continue
+        seen.add(low)
+        result.append(clean)
+    return result
+
+
+@router.patch("/{user_id}/preferences")
+def patch_user_preferences(
+    user_id: str,
+    payload: ProfilePreferencesPatch,
+    db: Session = Depends(get_db),
+    x_internal_secret: Optional[str] = Header(default=None),
+    x_authenticated_user_id: Optional[str] = Header(default=None),
+):
+    """Incrementally update dietary preferences, dislikes, allergies, cuisines, or goals."""
+    verify_internal_user(
+        expected_user_id=user_id,
+        x_internal_secret=x_internal_secret,
+        x_authenticated_user_id=x_authenticated_user_id,
+    )
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    try:
+        constraints = db.query(DietaryConstraint).filter(DietaryConstraint.user_id == user_id).all()
+
+        existing_diets = [c.constraint for c in constraints if c.constraint_type == "preference"]
+        existing_allergies = [c.constraint for c in constraints if c.constraint_type == "allergy"]
+        existing_cuisines = [c.constraint for c in constraints if c.constraint_type == "cuisine"]
+        raw_dislikes = [c.constraint for c in constraints if c.constraint_type == "dislike"]
+        existing_dislikes = [
+            part.strip()
+            for entry in raw_dislikes
+            for part in entry.split(",")
+            if part.strip()
+        ]
+
+        next_diets = _merge_string_list(existing_diets, payload.add_diets, payload.remove_diets)
+        next_allergies = _merge_string_list(existing_allergies, payload.add_allergies, payload.remove_allergies)
+        next_cuisines = _merge_string_list(existing_cuisines, payload.add_liked_cuisines, payload.remove_liked_cuisines)
+        next_dislikes = _merge_string_list(existing_dislikes, payload.add_dislikes, payload.remove_dislikes)
+
+        db.query(DietaryConstraint).filter(DietaryConstraint.user_id == user_id).delete()
+        for d in next_diets:
+            db.add(DietaryConstraint(user_id=user_id, constraint=d, constraint_type="preference"))
+        for a in next_allergies:
+            db.add(DietaryConstraint(user_id=user_id, constraint=a, constraint_type="allergy"))
+        for c in next_cuisines:
+            db.add(DietaryConstraint(user_id=user_id, constraint=c, constraint_type="cuisine"))
+        if next_dislikes:
+            db.add(
+                DietaryConstraint(
+                    user_id=user_id,
+                    constraint=", ".join(next_dislikes),
+                    constraint_type="dislike",
+                )
+            )
+
+        if payload.goal is not None or payload.calories_target is not None or payload.protein_target is not None:
+            goal = db.query(Goal).filter(Goal.user_id == user_id).first()
+            if not goal:
+                goal = Goal(
+                    user_id=user_id,
+                    goal=(payload.goal or "Maintain Weight").strip(),
+                    success_metric="custom",
+                    progress="0%",
+                )
+                db.add(goal)
+            elif payload.goal is not None and payload.goal.strip():
+                goal.goal = payload.goal.strip()
+
+            if payload.calories_target is not None:
+                goal.calories_target = max(800, min(int(payload.calories_target), 6000))
+            if payload.protein_target is not None:
+                goal.protein_target = max(20, min(int(payload.protein_target), 400))
+
+        db.commit()
+        goal_row = db.query(Goal).filter(Goal.user_id == user_id).first()
+        return {
+            "status": "success",
+            "diets": next_diets,
+            "allergies": next_allergies,
+            "liked_cuisines": next_cuisines,
+            "dislikes": ", ".join(next_dislikes),
+            "goal": goal_row.goal if goal_row else None,
+            "calories_target": goal_row.calories_target if goal_row else None,
+            "protein_target": goal_row.protein_target if goal_row else None,
+        }
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error("Failed to patch preferences: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to update preferences")

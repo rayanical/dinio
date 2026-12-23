@@ -181,6 +181,46 @@ class TestCoreFeatures:
         page.get_by_role("button", name="Confirm & Log").click()
         expect(page.get_by_text("Logged to Dinner")).to_be_visible()
 
+    def test_chat_profile_preference_confirmation_card(self, page: Page):
+        mock_authenticated_session(page)
+        ndjson_lines = [
+            json.dumps(
+                {
+                    "type": "profile_proposal",
+                    "proposal": {
+                        "summary": "Add Tofu to your saved dislikes",
+                        "changes": {"add_dislikes": ["Tofu"]},
+                    },
+                }
+            ),
+            json.dumps({"type": "delta", "text": "Got it—want me to save Tofu to your dislikes?"}),
+        ]
+        page.route(
+            "**/api/ai-chat",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/x-ndjson",
+                body="\n".join(ndjson_lines) + "\n",
+            ),
+        )
+        page.route(
+            "**/api/backend/users/*/preferences",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"status": "success", "dislikes": "Tofu"}),
+            ),
+        )
+
+        page.goto(f"{BASE_URL}/chat")
+        page.get_by_placeholder(re.compile("Ask menus")).fill("ew I don't like tofu")
+        page.get_by_role("button", name=re.compile("Send")).click()
+
+        expect(page.get_by_text("Update Preferences?")).to_be_visible()
+        expect(page.get_by_text("+ Dislike: Tofu")).to_be_visible()
+        page.get_by_role("button", name="Save Preference").click()
+        expect(page.get_by_text("Saved to Profile")).to_be_visible()
+
     def test_plate_tray_and_similar_dishes_on_search(self, page: Page):
         mock_authenticated_session(page)
         sample_dish = {

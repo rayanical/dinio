@@ -219,6 +219,46 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_profile_update",
+            "description": (
+                "Propose an update to the user's saved profile preferences (dislikes, allergies, diets, liked cuisines, "
+                "health goal, or daily calorie/protein targets) and show a confirmation card in chat. "
+                "NEVER writes to the database until the user clicks Save Preference. "
+                "Use whenever the user expresses a lasting dislike ('ew I don't like tofu'), allergy ('I'm allergic to shellfish'), "
+                "diet change ('I went vegetarian'), cuisine preference, or goal/target update ('bump my protein goal to 170g')."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "add_dislikes": {"type": "array", "items": {"type": "string"}},
+                    "remove_dislikes": {"type": "array", "items": {"type": "string"}},
+                    "add_allergies": {"type": "array", "items": {"type": "string"}},
+                    "remove_allergies": {"type": "array", "items": {"type": "string"}},
+                    "add_diets": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Diet names like 'Vegan', 'Vegetarian', 'Halal', 'Kosher', 'Gluten-Free'.",
+                    },
+                    "remove_diets": {"type": "array", "items": {"type": "string"}},
+                    "add_liked_cuisines": {"type": "array", "items": {"type": "string"}},
+                    "remove_liked_cuisines": {"type": "array", "items": {"type": "string"}},
+                    "goal": {
+                        "type": "string",
+                        "description": "Optional health goal (e.g., 'Lose Weight', 'Maintain Weight', 'Gain Muscle / Weight').",
+                    },
+                    "calories_target": {"type": "integer"},
+                    "protein_target": {"type": "integer"},
+                    "summary": {
+                        "type": "string",
+                        "description": "Short human-friendly label for the confirmation card (e.g., 'Add Tofu to your dislikes').",
+                    },
+                },
+            },
+        },
+    },
 ]
 
 
@@ -296,6 +336,8 @@ def _describe_tool_calls(tool_calls: List[Dict[str, Any]]) -> str:
             parts.append("finding similar dishes")
         elif name == "get_daily_nutrition":
             parts.append("checking your daily log")
+        elif name == "propose_profile_update":
+            parts.append("preparing preference update")
     if not parts:
         return "Checking UMass dining menus..."
     joined = " & ".join(dict.fromkeys(parts))
@@ -934,6 +976,70 @@ def _execute_get_daily_nutrition(
     return result
 
 
+def _execute_propose_profile_update(
+    args: Dict[str, Any],
+    user_profile: Optional[Dict],
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    list_fields = (
+        "add_dislikes",
+        "remove_dislikes",
+        "add_allergies",
+        "remove_allergies",
+        "add_diets",
+        "remove_diets",
+        "add_liked_cuisines",
+        "remove_liked_cuisines",
+    )
+    cleaned: Dict[str, Any] = {}
+    has_any = False
+
+    existing_dislikes = {
+        p.strip().lower()
+        for p in ((user_profile or {}).get("dislikes") or "").split(",")
+        if p.strip()
+    }
+    existing_allergies = {a.strip().lower() for a in ((user_profile or {}).get("allergies") or []) if a}
+    existing_diets = {d.strip().lower() for d in ((user_profile or {}).get("diets") or []) if d}
+    existing_cuisines = {c.strip().lower() for c in ((user_profile or {}).get("liked_cuisines") or []) if c}
+
+    existing_map = {
+        "add_dislikes": existing_dislikes,
+        "add_allergies": existing_allergies,
+        "add_diets": existing_diets,
+        "add_liked_cuisines": existing_cuisines,
+    }
+
+    for field in list_fields:
+        vals = [str(v).strip() for v in (args.get(field) or []) if str(v).strip()]
+        if field in existing_map:
+            vals = [v for v in vals if v.lower() not in existing_map[field]]
+        if vals:
+            cleaned[field] = list(dict.fromkeys(vals))
+            has_any = True
+
+    if args.get("goal") and str(args["goal"]).strip():
+        cleaned["goal"] = str(args["goal"]).strip()
+        has_any = True
+    if args.get("calories_target") is not None:
+        cleaned["calories_target"] = max(800, min(int(args["calories_target"]), 6000))
+        has_any = True
+    if args.get("protein_target") is not None:
+        cleaned["protein_target"] = max(20, min(int(args["protein_target"]), 400))
+        has_any = True
+
+    if not has_any:
+        return None, {"status": "no_changes", "note": "Those preferences are already saved in the user's profile."}
+
+    summary = str(args.get("summary") or "").strip() or "Update your saved dining preferences"
+    proposal = {"summary": summary, "changes": cleaned}
+    return proposal, {
+        "status": "confirmation_card_shown",
+        "summary": summary,
+        "changes": cleaned,
+        "note": "Ask the user if they want to tap Save Preference on the confirmation card below.",
+    }
+
+
 def _build_system_prompt(
     user_profile: Optional[Dict],
     daily_status: Optional[Dict],
@@ -952,6 +1058,7 @@ def _build_system_prompt(
         "- Protein density over raw grams: 'high protein' means strong protein-to-calorie efficiency (protein_per_100kcal, e.g. 13g protein for 82 kcal beats 25g protein for 1,000 kcal). Always use sort_by='protein_density' for high-protein/lean requests, leave min_protein unset (UMass servings are modest), and note when stacking 2 servings hits big protein numbers cleanly.",
         "- Reason actively about what the user already ate today: use their logged_today list and remaining macros to personalize advice and balance their day. Only pass exclude_keywords for foods already eaten today when the user explicitly asks to switch it up / wants variety / doesn't want repeats; for general asks like 'best high-protein dinner at Worcester', keep all dishes in the search so the true #1 picks show up, and casually mention a non-repeat backup if they had something similar earlier.",
         "- Respect dislikes and favorite cuisines when picking between equally good options.",
+        "- Preference updates (always ask & confirm): if the user reveals a lasting dislike (e.g., 'ew I don't like tofu'), allergy, diet change, favorite cuisine, or new calorie/protein target, call propose_profile_update (in parallel with any menu search using exclude_keywords so they still get great alternatives right away!). In your reply, ask naturally if they'd like to save it via the Save Preference card below—never claim it's already saved.",
         "- Understand casual student language and cravings naturally (e.g. 'big back', 'sweet vibes', 'bulking', 'cutting', 'munchies')—match their vibe instead of lecturing them.",
         "- UMass Dining tags vegan food as 'Plant Based'—pass diets=['Plant Based'] for vegan requests.",
         "",
@@ -1051,6 +1158,7 @@ def run_chat_agent(
     emitted_card_ids: List[int] = []
     merged_proposal_items: List[Dict[str, Any]] = []
     proposal_meal: Optional[str] = None
+    profile_proposal: Optional[Dict[str, Any]] = None
 
     yield {"type": "status", "text": "Checking UMass dining menus..."}
 
@@ -1131,6 +1239,7 @@ def run_chat_agent(
 
         round_cards: List[DiningHallMenu] = []
         proposal_updated = False
+        profile_proposal_updated = False
 
         for i, tc in enumerate(ordered_calls):
             tc_id = tc["id"] or f"call_{round_idx}_{i}"
@@ -1166,6 +1275,11 @@ def run_chat_agent(
                     round_cards.extend(sim_items)
                 elif name == "get_daily_nutrition":
                     tool_result = _execute_get_daily_nutrition(args, db, user_id, current_date)
+                elif name == "propose_profile_update":
+                    p_prop, tool_result = _execute_propose_profile_update(args, user_profile)
+                    if p_prop:
+                        profile_proposal = p_prop
+                        profile_proposal_updated = True
                 else:
                     tool_result = {"error": f"Unknown tool: {name}"}
             except Exception as exc:
@@ -1184,6 +1298,12 @@ def run_chat_agent(
             yield {
                 "type": "log_proposal",
                 "proposal": {"meal": proposal_meal, "items": merged_proposal_items},
+            }
+
+        if profile_proposal_updated and profile_proposal:
+            yield {
+                "type": "profile_proposal",
+                "proposal": profile_proposal,
             }
 
         if round_cards:

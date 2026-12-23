@@ -167,6 +167,25 @@ export interface LogProposalDTO {
     items: LogProposalItemDTO[];
 }
 
+export interface ProfileUpdateChangesDTO {
+    add_dislikes?: string[];
+    remove_dislikes?: string[];
+    add_allergies?: string[];
+    remove_allergies?: string[];
+    add_diets?: string[];
+    remove_diets?: string[];
+    add_liked_cuisines?: string[];
+    remove_liked_cuisines?: string[];
+    goal?: string;
+    calories_target?: number;
+    protein_target?: number;
+}
+
+export interface ProfileProposalDTO {
+    summary: string;
+    changes: ProfileUpdateChangesDTO;
+}
+
 export interface PlateDishInput {
     id: number;
     item: string;

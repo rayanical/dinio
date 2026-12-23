@@ -65,3 +65,20 @@ class CustomGoalUpdate(BaseModel):
     """
     calories: int
     protein: int
+
+
+class ProfilePreferencesPatch(BaseModel):
+    """
+    Incremental preference updates confirmed by the user from chat.
+    """
+    add_dislikes: List[str] = []
+    remove_dislikes: List[str] = []
+    add_allergies: List[str] = []
+    remove_allergies: List[str] = []
+    add_diets: List[str] = []
+    remove_diets: List[str] = []
+    add_liked_cuisines: List[str] = []
+    remove_liked_cuisines: List[str] = []
+    goal: Optional[str] = None
+    calories_target: Optional[int] = None
+    protein_target: Optional[int] = None

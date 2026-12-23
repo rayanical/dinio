@@ -501,6 +501,52 @@ def test_protein_density_scoring_and_override_and_exclusions(client):
         session.close()
 
 
+def test_patch_user_preferences_and_profile_proposal_tool(client):
+    from app.core.agent import _execute_propose_profile_update
+
+    uid = "user-prefs-1"
+    client.post(
+        "/api/users/profile",
+        json={
+            "user_id": uid,
+            "email": "prefs@umass.edu",
+            "diets": [],
+            "allergies": ["Peanuts"],
+            "goal": "Maintain Weight",
+            "dislikes": "Olives",
+            "liked_cuisines": ["Mediterranean"],
+        },
+    )
+
+    # Tool proposes adding Tofu to dislikes and skips already-saved Olives.
+    prop, result = _execute_propose_profile_update(
+        {
+            "add_dislikes": ["Tofu", "Olives"],
+            "protein_target": 170,
+            "summary": "Add Tofu to dislikes and set protein goal to 170g",
+        },
+        user_profile={"diets": [], "allergies": ["Peanuts"], "dislikes": "Olives", "liked_cuisines": ["Mediterranean"]},
+    )
+    assert prop is not None
+    assert prop["changes"]["add_dislikes"] == ["Tofu"]
+    assert prop["changes"]["protein_target"] == 170
+    assert result["status"] == "confirmation_card_shown"
+
+    # Confirming via PATCH /preferences merges cleanly without wiping existing data.
+    res = client.patch(f"/api/users/{uid}/preferences", json=prop["changes"])
+    assert res.status_code == 200
+    body = res.json()
+    assert body["dislikes"] == "Olives, Tofu"
+    assert body["allergies"] == ["Peanuts"]
+    assert body["liked_cuisines"] == ["Mediterranean"]
+    assert body["protein_target"] == 170
+
+    # Removing a dislike works idempotently too.
+    rem = client.patch(f"/api/users/{uid}/preferences", json={"remove_dislikes": ["Olives"]})
+    assert rem.status_code == 200
+    assert rem.json()["dislikes"] == "Tofu"
+
+
 def test_best_hall_ranking_and_personalization(client):
     # Anonymous call returns all 4 halls ranked with a winner.
     resp = client.get("/api/food/best-hall", params={"meal": "dinner"})

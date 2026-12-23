@@ -17,6 +17,7 @@ import {
     RotateCcw,
     Send,
     SlidersHorizontal,
+    Sparkles,
     Square,
     Utensils,
     X,
@@ -29,6 +30,7 @@ import {
     type BestHallResponseDTO,
     type LogProposalDTO,
     type LogProposalItemDTO,
+    type ProfileProposalDTO,
 } from '@/lib/api';
 import { BRAND } from '@/lib/brand';
 import { AppShell } from '@/components/app-shell';
@@ -54,6 +56,7 @@ type ChatMessage = {
     text: string;
     items?: ChatDishCard[];
     logProposal?: LogProposalDTO;
+    profileProposal?: ProfileProposalDTO;
     followups?: string[];
 };
 
@@ -229,6 +232,131 @@ function LogProposalCard({
                         <Plus className="w-3.5 h-3.5" />
                     )}
                     {logged ? `Logged to ${meal}` : 'Confirm & Log'}
+                </button>
+            </div>
+        </div>
+    );
+}
+
+function ProfileProposalCard({
+    proposal,
+    userId,
+}: {
+    proposal: ProfileProposalDTO;
+    userId: string;
+}) {
+    const [saving, setSaving] = useState(false);
+    const [saved, setSaved] = useState(false);
+    const [dismissed, setDismissed] = useState(false);
+    const [errMsg, setErrMsg] = useState<string | null>(null);
+
+    if (dismissed) return null;
+
+    const c = proposal.changes;
+    const pills: Array<{ label: string; tone: 'add' | 'remove' | 'goal' }> = [];
+    for (const d of c.add_dislikes || []) pills.push({ label: `+ Dislike: ${d}`, tone: 'add' });
+    for (const d of c.remove_dislikes || []) pills.push({ label: `− Dislike: ${d}`, tone: 'remove' });
+    for (const a of c.add_allergies || []) pills.push({ label: `+ Allergy: ${a}`, tone: 'add' });
+    for (const a of c.remove_allergies || []) pills.push({ label: `− Allergy: ${a}`, tone: 'remove' });
+    for (const d of c.add_diets || []) pills.push({ label: `+ Diet: ${d}`, tone: 'add' });
+    for (const d of c.remove_diets || []) pills.push({ label: `− Diet: ${d}`, tone: 'remove' });
+    for (const cu of c.add_liked_cuisines || []) pills.push({ label: `+ Cuisine: ${cu}`, tone: 'add' });
+    for (const cu of c.remove_liked_cuisines || []) pills.push({ label: `− Cuisine: ${cu}`, tone: 'remove' });
+    if (c.goal) pills.push({ label: `Goal → ${c.goal}`, tone: 'goal' });
+    if (c.calories_target) pills.push({ label: `Calories → ${c.calories_target} kcal`, tone: 'goal' });
+    if (c.protein_target) pills.push({ label: `Protein → ${c.protein_target}g`, tone: 'goal' });
+
+    const handleSave = async () => {
+        setSaving(true);
+        setErrMsg(null);
+        try {
+            const res = await fetch(backendApiUrl(`users/${userId}/preferences`), {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(proposal.changes),
+            });
+            if (!res.ok) throw new Error('Could not save preferences.');
+            setSaved(true);
+        } catch (err) {
+            setErrMsg(err instanceof Error ? err.message : 'Failed to save preferences');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    return (
+        <div className="max-w-full sm:max-w-xl rounded-2xl border border-stone-200 bg-white p-3.5 space-y-2.5 shadow-xs">
+            <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#881C1C] shrink-0" />
+                    <span className="text-xs font-semibold uppercase tracking-wide text-[#881C1C]">
+                        Update Preferences?
+                    </span>
+                </div>
+                {!saved && (
+                    <button
+                        type="button"
+                        onClick={() => setDismissed(true)}
+                        aria-label="Dismiss preference suggestion"
+                        className="p-1 rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-100"
+                    >
+                        <X className="w-3.5 h-3.5" />
+                    </button>
+                )}
+            </div>
+
+            <p className="text-xs text-stone-700">{proposal.summary}</p>
+
+            {pills.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                    {pills.map((pill) => (
+                        <span
+                            key={pill.label}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-medium border ${
+                                pill.tone === 'remove'
+                                    ? 'bg-stone-100 text-stone-700 border-stone-200'
+                                    : pill.tone === 'goal'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-red-50 text-[#881C1C] border-red-200'
+                            }`}
+                        >
+                            {pill.label}
+                        </span>
+                    ))}
+                </div>
+            )}
+
+            {errMsg && <p className="text-xs text-red-600">{errMsg}</p>}
+
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+                {!saved && (
+                    <button
+                        type="button"
+                        onClick={() => setDismissed(true)}
+                        disabled={saving}
+                        className="h-8 px-3 rounded-lg border border-stone-200 bg-white text-stone-600 hover:bg-stone-50 text-xs font-medium"
+                    >
+                        Not now
+                    </button>
+                )}
+                <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={saving || saved}
+                    className={`h-8 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                        saved
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-[#881C1C] hover:bg-[#6f1616] text-white'
+                    }`}
+                >
+                    {saving ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : saved ? (
+                        <Check className="w-3.5 h-3.5" />
+                    ) : (
+                        <Check className="w-3.5 h-3.5" />
+                    )}
+                    {saved ? 'Saved to Profile' : 'Save Preference'}
                 </button>
             </div>
         </div>
@@ -479,6 +607,12 @@ export default function ChatPage() {
                 );
             };
 
+            const attachProfileProposal = (proposal: ProfileProposalDTO) => {
+                setMessages((prev) =>
+                    prev.map((m) => (m.id === assistantId ? { ...m, profileProposal: proposal } : m)),
+                );
+            };
+
             const attachFollowups = (suggestions: string[]) => {
                 setMessages((prev) =>
                     prev.map((m) => (m.id === assistantId ? { ...m, followups: suggestions } : m)),
@@ -491,6 +625,7 @@ export default function ChatPage() {
                         | { type: 'status'; text: string }
                         | { type: 'items'; items: ChatDishCard[] }
                         | { type: 'log_proposal'; proposal: LogProposalDTO }
+                        | { type: 'profile_proposal'; proposal: ProfileProposalDTO }
                         | { type: 'followups'; suggestions: string[] }
                         | { type: 'delta'; text: string };
                     if (evt.type === 'status') {
@@ -499,6 +634,8 @@ export default function ChatPage() {
                         attachItems(evt.items);
                     } else if (evt.type === 'log_proposal' && evt.proposal) {
                         attachProposal(evt.proposal);
+                    } else if (evt.type === 'profile_proposal' && evt.proposal) {
+                        attachProfileProposal(evt.proposal);
                     } else if (evt.type === 'followups' && Array.isArray(evt.suggestions)) {
                         attachFollowups(evt.suggestions);
                     } else if (evt.type === 'delta' && evt.text) {
@@ -784,6 +921,11 @@ export default function ChatPage() {
                                         userId={userId}
                                         defaultMeal={selectedMeals[0] || currentMeal}
                                     />
+                                )}
+
+                                {/* Preference update confirmation card */}
+                                {m.role === 'assistant' && m.profileProposal && (
+                                    <ProfileProposalCard proposal={m.profileProposal} userId={userId} />
                                 )}
 
                                 {/* Compact inline dish quick-log & plate cards */}
