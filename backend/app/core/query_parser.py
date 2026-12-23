@@ -135,7 +135,8 @@ Map vague language and student slang to concrete constraints and rich menu searc
 
 Time & Open-Hall Awareness (CRUCIAL):
 - You are given the current UMass Amherst Eastern time, current meal period (Breakfast / Lunch / Dinner / Late Night), and which halls are currently OPEN vs CLOSED.
-- If the user says "rn", "right now", "currently", "best place to eat", "where should I go", or asks for food without naming a specific meal period, set meals to the current meal period (lowercase) AND set dining_halls to only the currently OPEN halls (unless they explicitly asked for a specific hall or a later meal like "dinner" or "tonight").
+- If the user says "rn", "right now", "currently", "best place to eat", "where should I go", set meals to the current meal period (lowercase) AND set dining_halls to only the currently OPEN halls (unless they explicitly asked for a specific hall or a later meal like "dinner" or "tonight").
+- If the user says "today" without "rn"/"right now" (e.g., "vegan options under 500 calories today"), leave meals empty (null) and dining_halls empty (null) to search all of today's menus.
 
 Slang & Craving Translation (CRUCIAL):
 - "big back" / "big back food" / "big back vibes" / "cheat meal" / "indulgent" = rich, calorie-dense, decadent comfort food, fried/cheesy/saucy foods, burgers, fries, mac & cheese, pastries, pancakes, waffles, french toast, cinnamon rolls, donuts, brownies, cookies, desserts.
@@ -158,7 +159,7 @@ Intent guidance:
 
 Filters guidance:
 - dining_halls: capitalize known halls (Berkshire, Worcester, Franklin, Hampshire).
-- dietary_restrictions: include diets from user profile or query (Vegan, Halal, Kosher, Gluten-Free, Vegetarian, Plant Based).
+- dietary_restrictions: include diets from user profile or query. IMPORTANT: UMass Dining labels vegan dishes as "Plant Based" — ALWAYS output "Plant Based" when the user asks for vegan! (Valid values: "Plant Based", "Vegetarian", "Halal", "Kosher", "Gluten-Free", "Sustainable").
 - allergens_to_exclude: explicit allergy mentions or user profile allergies.
 - nutritional_constraints: use keys like min_protein, max_protein, min_calories, max_calories.
 - meals: lowercase meal words ("breakfast", "lunch", "dinner", "late night", "brunch").
@@ -167,12 +168,28 @@ Reasoning: briefly explain why filters were chosen.
 """
 
 
+DIET_CANONICAL_MAP = {
+    "vegan": "Plant Based",
+    "plant based": "Plant Based",
+    "plant-based": "Plant Based",
+    "gluten free": "Gluten-Free",
+    "gluten-free": "Gluten-Free",
+}
+
+
 def _apply_portion_scaling(intent: SearchIntent) -> SearchIntent:
-    """Apply portion scaling logic to prevent overly restrictive protein filters."""
-    # Null-safety: ensure filters object exists
+    """Normalize diet labels and apply portion scaling logic to prevent overly restrictive protein filters."""
     if intent.filters is None:
         intent.filters = SearchFilters()
-    
+
+    if intent.filters.dietary_restrictions:
+        normalized = []
+        for d in intent.filters.dietary_restrictions:
+            canon = DIET_CANONICAL_MAP.get(d.strip().lower(), d.strip())
+            if canon and canon not in normalized:
+                normalized.append(canon)
+        intent.filters.dietary_restrictions = normalized or None
+
     nc = intent.filters.nutritional_constraints or {}
     min_protein = nc.get("min_protein")
     if min_protein is not None:

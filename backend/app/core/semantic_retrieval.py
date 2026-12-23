@@ -81,16 +81,20 @@ def semantic_search(
         "limit": limit,
     }
     
-    # Pre-filter: Required diet types (hard constraint)
-    # Items MUST have ALL specified diet types
+    # Pre-filter: Required diet types (hard constraint, with alias support e.g. Vegan -> Plant Based)
     if required_diets:
+        from app.core.retrieval import DIET_SEARCH_ALIASES
+
         for i, diet in enumerate(required_diets):
-            param_name = f"diet_{i}"
-            # Use array_to_string for case-insensitive matching
-            where_conditions.append(
-                f"LOWER(array_to_string(diet_types, ',')) LIKE LOWER(:{param_name})"
-            )
-            params[param_name] = f"%{diet}%"
+            aliases = DIET_SEARCH_ALIASES.get(diet.strip().lower(), [diet.strip()])
+            alias_clauses = []
+            for j, alias in enumerate(aliases):
+                param_name = f"diet_{i}_{j}"
+                alias_clauses.append(
+                    f"LOWER(array_to_string(diet_types, ',')) LIKE LOWER(:{param_name})"
+                )
+                params[param_name] = f"%{alias}%"
+            where_conditions.append("(" + " OR ".join(alias_clauses) + ")")
     
     # Pre-filter: Excluded allergens (hard constraint)
     # Items must NOT contain ANY of the specified allergens
@@ -376,11 +380,14 @@ def _passes_hard_constraints(
             return False
 
     if required_diets:
+        from app.core.retrieval import DIET_SEARCH_ALIASES
+
         if not item.diet_types:
             return False
         item_diets = set(d.lower() for d in item.diet_types)
         for required in required_diets:
-            if required.lower() not in item_diets:
+            aliases = DIET_SEARCH_ALIASES.get(required.strip().lower(), [required.strip().lower()])
+            if not any(alias.lower() in item_diets for alias in aliases):
                 return False
 
     if excluded_allergens and item.allergens:

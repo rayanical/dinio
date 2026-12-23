@@ -39,7 +39,7 @@ COLUMNS:
 - sugars_g: float
 - protein_g: float
 - allergens: text[] (array, e.g., ARRAY['Milk', 'Eggs', 'Wheat'])
-- diet_types: text[] (array, e.g., ARRAY['Vegan', 'Vegetarian', 'Halal', 'Kosher'])
+- diet_types: text[] (array, e.g., ARRAY['Plant Based', 'Vegetarian', 'Halal', 'Kosher', 'Gluten-Free'] — note: vegan items are labeled 'Plant Based'!)
 - availability_today: text[] (array, e.g., ARRAY['breakfast', 'lunch', 'dinner'])
 - ingredients: text[] (array of ingredient names, e.g., ARRAY['chicken', 'olive oil', 'garlic'])
 
@@ -60,10 +60,11 @@ RULES:
 9. For "lowest" or "least" queries, use ORDER BY with ASC
 10. Handle NULL values with COALESCE when ordering by nullable columns
 11. CRITICAL: ALWAYS include "last_updated = CURRENT_DATE" in the WHERE clause to ensure only today's menu items are returned. This is MANDATORY for every query.
+12. CRITICAL: For vegan requests, match ('Plant Based' = ANY(diet_types) OR 'Vegan' = ANY(diet_types)).
 
 EXAMPLES:
 User: "vegan lunch options"
-SQL: SELECT * FROM dining_hall_menu WHERE last_updated = CURRENT_DATE AND 'Vegan' = ANY(diet_types) AND 'lunch' = ANY(availability_today) LIMIT 25
+SQL: SELECT * FROM dining_hall_menu WHERE last_updated = CURRENT_DATE AND ('Plant Based' = ANY(diet_types) OR 'Vegan' = ANY(diet_types)) AND 'lunch' = ANY(availability_today) LIMIT 25
 
 User: "high protein foods at Worcester"
 SQL: SELECT * FROM dining_hall_menu WHERE last_updated = CURRENT_DATE AND dining_hall = 'Worcester' AND protein_g IS NOT NULL ORDER BY protein_g DESC LIMIT 25
