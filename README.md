@@ -74,3 +74,7 @@ flowchart LR
 | **Backend & AI** | Python 3.11, FastAPI, SQLAlchemy 2, `psycopg` v3, OpenAI `gpt-6-luna` tool-calling, `text-embedding-3-small` |
 | **Data & Vectors** | Neon Serverless PostgreSQL 18, `pgvector` (HNSW cosine index) |
 | **Infrastructure & QA** | Vercel (Frontend + Python Serverless Functions), GitHub Actions, Pytest, Playwright |
+
+---
+
+Want to run it locally or deploy your own instance? See [`DEVELOPMENT.md`](DEVELOPMENT.md).
