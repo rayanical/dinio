@@ -57,6 +57,7 @@ def chat(
 
     query: Optional[str] = None
     history_text: Optional[str] = None
+    history_messages: Optional[List[Dict[str, str]]] = None
 
     manual_filters: Optional[Dict[str, Any]] = None
     if req.filters:
@@ -72,14 +73,19 @@ def chat(
         if last_user:
             query = _extract_message_text(last_user)
 
-        prior = msgs[:-1][-6:] if len(msgs) > 1 else []
+        prior = msgs[:-1][-8:] if len(msgs) > 1 else []
         lines: List[str] = []
+        structured_history: List[Dict[str, str]] = []
         for m in prior:
             role = m.get("role", "assistant")
+            if role not in ("user", "assistant"):
+                continue
             text = _extract_message_text(m)
             if text:
                 lines.append(f"{role.capitalize()}: {text}")
+                structured_history.append({"role": role, "content": text})
         history_text = "\n".join(lines) if lines else None
+        history_messages = structured_history or None
 
     if not query:
         query = (req.query or "").strip()
@@ -99,6 +105,7 @@ def chat(
                 db,
                 user_id=effective_user_id,
                 history_text=history_text,
+                history_messages=history_messages,
                 manual_filters=manual_filters,
                 current_date=umass_today(),
             )
@@ -113,6 +120,7 @@ def chat(
             db,
             user_id=effective_user_id,
             history_text=history_text,
+            history_messages=history_messages,
             manual_filters=manual_filters,
             current_date=umass_today(),
         )

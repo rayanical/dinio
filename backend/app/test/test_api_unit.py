@@ -451,6 +451,56 @@ def test_agent_search_menu_relaxes_strict_min_protein_instead_of_blocking(client
         session.close()
 
 
+def test_protein_density_scoring_and_override_and_exclusions(client):
+    from app.core.agent import _execute_search_menu
+    from app.core.nutrition import is_high_protein_dish, protein_density_score, protein_per_100kcal
+
+    # 20g / 100kcal must dramatically outrank 25g / 1000kcal and 1g / 4kcal garnish.
+    assert protein_per_100kcal(20, 100) == 20.0
+    assert protein_per_100kcal(25, 1000) == 2.5
+    assert protein_per_100kcal(1, 4) == 0.0
+    assert protein_density_score(20, 100) > protein_density_score(25, 1000) * 5
+    assert protein_density_score(1, 4) == 0.0
+    assert is_high_protein_dish(13.3, 82.0) is True
+    assert is_high_protein_dish(18.0, 520.0) is True  # >= 18g absolute
+    assert is_high_protein_dish(12.0, 600.0) is False
+
+    session = db_module.SessionLocal()
+    try:
+        # Explicit dinner tool arg MUST override a pinned Breakfast UI filter!
+        items, _ = _execute_search_menu(
+            args={
+                "dining_halls": ["Worcester"],
+                "meals": ["dinner"],
+                "sort_by": "protein_density",
+            },
+            db=session,
+            user_profile=None,
+            manual_filters={"meals": ["Breakfast"]},
+            current_date=None,
+        )
+        assert len(items) == 1
+        assert items[0].item == "Grilled Chicken Breast"
+
+        # exclude_keywords filters out foods the user already had earlier today.
+        no_chicken, _ = _execute_search_menu(
+            args={
+                "meals": ["lunch"],
+                "exclude_keywords": ["chicken"],
+                "sort_by": "protein_density",
+            },
+            db=session,
+            user_profile=None,
+            manual_filters=None,
+            current_date=None,
+        )
+        names = [i.item for i in no_chicken]
+        assert "Grilled Chicken Breast" not in names
+        assert "Tofu Scramble" in names
+    finally:
+        session.close()
+
+
 def test_best_hall_ranking_and_personalization(client):
     # Anonymous call returns all 4 halls ranked with a winner.
     resp = client.get("/api/food/best-hall", params={"meal": "dinner"})

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import verify_internal_user
 from app.core.config import umass_today
 from app.core.database import get_db
-from app.core.nutrition import goal_to_targets
+from app.core.nutrition import goal_to_targets, protein_density_score
 from app.core.rag import _get_user_profile
 from app.core.retrieval import search_menu_items
 from app.models import DietHistory, Goal, User
@@ -115,15 +115,15 @@ def _build_plan(
     if mode == "protein":
         ranked = sorted(
             items,
-            key=lambda x: (-(x["protein"] / x["calories"]) if x["calories"] > 10 else 0, -x["protein"]),
+            key=lambda x: (-protein_density_score(x["protein"], x["calories"]), -x["protein"]),
         )
         label = "High Protein Focus"
     elif mode == "low_carb":
-        ranked = sorted(items, key=lambda x: (x.get("carbs", 999), -x["protein"]))
+        ranked = sorted(items, key=lambda x: (x.get("carbs", 999), -protein_density_score(x["protein"], x["calories"])))
         label = "Low Carb / Keto Friendly"
     elif mode == "convenience":
-        base_ranked = sorted(items, key=lambda x: -x["protein"])
-        top_halls = [x["dining_hall"] for x in base_ranked[:5]]
+        base_ranked = sorted(items, key=lambda x: -protein_density_score(x["protein"], x["calories"]))
+        top_halls = [x["dining_hall"] for x in base_ranked[:8]]
         if top_halls:
             best_hall = max(set(top_halls), key=top_halls.count)
             ranked = [x for x in base_ranked if x["dining_hall"] == best_hall]
@@ -213,16 +213,17 @@ def suggest_meal_plan(
     if req.meals:
         filters["meals"] = req.meals
 
-    # Deterministic SQL lookup avoids costly OpenAI calls for structured meal planning.
     items = search_menu_items(
         db=db,
         filters=filters,
-        limit=60,
+        limit=250,
         sort_by="protein_desc",
         current_date=target_date,
     )
 
-    simplified = [item for item in _simplify_items(items) if item["calories"] or item["protein"]]
+    all_simplified = [item for item in _simplify_items(items) if item["calories"] or item["protein"]]
+    substantial = [item for item in all_simplified if item["calories"] >= 35]
+    simplified = substantial if len(substantial) >= 4 else all_simplified
 
     if not simplified:
         return {

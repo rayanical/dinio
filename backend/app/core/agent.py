@@ -2,9 +2,10 @@
 Native multi-step tool-calling chat agent for MinuteEats.
 
 Uses OpenAI function calling (parallel + multi-round up to MAX_TOOL_ROUNDS) so the
-model handles arbitrary multi-step requests, time/open-hall awareness, cravings/slang,
-meal-log proposals, hall rankings, and similar-dish lookups without hardcoded intent
-or slang regexes.
+model handles arbitrary multi-step requests, time/open-hall defaults (overridable
+whenever the user asks about another meal/hall), protein-density ranking, daily log
+variety awareness, meal-log proposals, hall rankings, and similar-dish lookups
+without hardcoded intent or slang regexes.
 """
 
 from __future__ import annotations
@@ -26,7 +27,12 @@ from app.core.dining_schedule import (
     hall_open_status,
     open_dining_halls,
 )
-from app.core.nutrition import goal_to_targets
+from app.core.nutrition import (
+    goal_to_targets,
+    is_high_protein_dish,
+    protein_density_score,
+    protein_per_100kcal,
+)
 from app.core.openai_client import build_completion_params, get_openai_client
 from app.core.retrieval import resolve_menu_date, search_menu_items
 from app.core.semantic_retrieval import semantic_search
@@ -34,7 +40,7 @@ from app.models import DietHistory, DiningHallMenu, Goal, PGVECTOR_AVAILABLE
 
 logger = logging.getLogger(__name__)
 
-MAX_TOOL_ROUNDS = 5
+MAX_TOOL_ROUNDS = 6
 FOLLOWUP_MARKER = "FOLLOWUPS:"
 
 DIET_CANONICAL_MAP = {
@@ -52,8 +58,9 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
             "name": "search_menu",
             "description": (
                 "Search today's UMass Amherst dining hall menus using hybrid keyword + semantic vector search. "
-                "Supports cravings/vibes (expand vague cravings into concrete dish terms), halls, meals, open-now filtering, "
-                "diet types (use 'Plant Based' for vegan), calorie/protein filters, and sorting."
+                "Supports cravings/vibes, halls, meals (can query future meals like dinner even during breakfast!), "
+                "open-now filtering, diet tags (use 'Plant Based' for vegan), keyword exclusions (e.g. avoid foods already eaten today), "
+                "calorie/protein bounds, and sorting (including protein_density for lean high-protein picks)."
             ),
             "parameters": {
                 "type": "object",
@@ -68,37 +75,42 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
                     "dining_halls": {
                         "type": "array",
                         "items": {"type": "string", "enum": ["Berkshire", "Worcester", "Franklin", "Hampshire"]},
-                        "description": "Filter to one or more dining halls.",
+                        "description": "Filter to one or more dining halls. Explicitly passing halls overrides UI filter defaults.",
                     },
                     "meals": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Meal periods (lowercase: 'breakfast', 'lunch', 'dinner', 'late night', 'brunch', \"grab' n go\").",
+                        "description": "Meal periods (lowercase: 'breakfast', 'lunch', 'dinner', 'late night', 'brunch', \"grab' n go\"). Explicitly passing meals overrides current-time/UI defaults (e.g. querying 'dinner' during breakfast).",
                     },
                     "open_now_only": {
                         "type": "boolean",
-                        "description": "When true, restrict results to dining halls that are currently open.",
+                        "description": "Set true ONLY when the user wants food right now. Leave false when planning ahead for later meals or asking about a specific hall.",
                     },
                     "diets": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Required diet tags (e.g., 'Plant Based' for vegan, 'Vegetarian', 'Halal', 'Kosher', 'Gluten-Free').",
+                        "description": "Required diet tags (e.g., 'Plant Based' for vegan, 'Vegetarian', 'Halal', 'Kosher', 'Gluten-Free'). Omit to use profile defaults; pass [] to explicitly override profile diets.",
                     },
                     "exclude_allergens": {
                         "type": "array",
                         "items": {"type": "string"},
                         "description": "Additional allergens to exclude beyond the user's saved profile allergies.",
                     },
+                    "exclude_keywords": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Words/ingredients/dishes to exclude (e.g. dishes the user already ate today or dislikes like ['eggs', 'chicken']).",
+                    },
                     "min_calories": {"type": "number"},
                     "max_calories": {"type": "number"},
                     "min_protein": {
                         "type": "number",
-                        "description": "Minimum protein per single serving. Leave omitted (and use sort_by='protein_desc') for general 'high protein' requests because UMass servings are small (often 10-18g each).",
+                        "description": "Minimum protein per single serving. Leave omitted and use sort_by='protein_density' for general high-protein requests because UMass servings are small (often 10-18g each).",
                     },
                     "sort_by": {
                         "type": "string",
-                        "enum": ["relevance", "protein_desc", "calories_asc", "calories_desc"],
-                        "description": "Sort order. Use 'protein_desc' for high protein, 'calories_desc' for indulgent/hearty cravings, 'calories_asc' for lighter options.",
+                        "enum": ["relevance", "protein_density", "protein_desc", "calories_asc", "calories_desc"],
+                        "description": "Sort order. Use 'protein_density' for high-protein/lean requests (ranks by g protein per 100 kcal), 'protein_desc' for max raw protein, 'calories_desc' for indulgent/hearty cravings, 'calories_asc' for lighter options.",
                     },
                     "limit": {"type": "integer", "minimum": 1, "maximum": 15},
                 },
@@ -111,7 +123,7 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
             "name": "rank_best_hall",
             "description": (
                 "Rank all 4 UMass dining halls (Worcester, Berkshire, Franklin, Hampshire) for a meal period "
-                "using live open/closed hours, user diets/allergies, and standout menu items."
+                "using open/closed hours, user diets/allergies, and standout dishes (using protein density for high-protein focus)."
             ),
             "parameters": {
                 "type": "object",
@@ -233,6 +245,7 @@ def _serialize_item_for_llm(item: DiningHallMenu) -> Dict[str, Any]:
         "station": getattr(item, "station", None),
         "calories": round(item.calories, 1) if item.calories is not None else None,
         "protein_g": round(item.protein_g, 1) if item.protein_g is not None else None,
+        "protein_per_100kcal": protein_per_100kcal(item.protein_g, item.calories),
         "carbs_g": round(item.carbs_g, 1) if item.carbs_g is not None else None,
         "fat_g": round(item.fat_g, 1) if item.fat_g is not None else None,
         "sugars_g": round(item.sugars_g, 1) if item.sugars_g is not None else None,
@@ -278,7 +291,7 @@ def _describe_tool_calls(tool_calls: List[Dict[str, Any]]) -> str:
                 parts.append("searching UMass menus")
         elif name == "rank_best_hall":
             meal = args.get("meal") or current_umass_meal()
-            parts.append(f"ranking open halls for {meal}")
+            parts.append(f"ranking dining halls for {meal}")
         elif name == "find_similar_dishes":
             parts.append("finding similar dishes")
         elif name == "get_daily_nutrition":
@@ -314,7 +327,6 @@ class _FollowupStreamFilter:
             self._capturing_followups = True
             return emit
 
-        # Keep a small lookback window in case FOLLOWUPS: splits across chunks.
         keep = len(FOLLOWUP_MARKER) + 2
         if len(self._buf) <= keep:
             return ""
@@ -348,6 +360,19 @@ class _FollowupStreamFilter:
         return trailing_text, suggestions
 
 
+def _matches_excluded_keywords(item: DiningHallMenu, exclude_keywords: List[str]) -> bool:
+    if not exclude_keywords:
+        return False
+    haystack = " ".join(
+        [
+            item.item or "",
+            getattr(item, "station", None) or "",
+            " ".join(item.ingredients or []),
+        ]
+    ).lower()
+    return any(kw in haystack for kw in exclude_keywords)
+
+
 def _execute_search_menu(
     args: Dict[str, Any],
     db: Session,
@@ -357,16 +382,15 @@ def _execute_search_menu(
 ) -> Tuple[List[DiningHallMenu], Dict[str, Any]]:
     resolved_date = resolve_menu_date(db, current_date)
 
-    # Merge explicit UI manual filters (UI pills override tool defaults when selected).
-    halls = list(args.get("dining_halls") or [])
-    meals = list(args.get("meals") or [])
-    if manual_filters:
-        if manual_filters.get("dining_halls"):
-            halls = list(manual_filters["dining_halls"])
-        if manual_filters.get("meals"):
-            meals = list(manual_filters["meals"])
+    # UI manual filters act as DEFAULTS when the tool call omits halls/meals.
+    # Explicit tool arguments ALWAYS win (e.g., querying dinner during breakfast!).
+    explicit_halls = args.get("dining_halls")
+    explicit_meals = args.get("meals")
 
-    if args.get("open_now_only") and not (manual_filters or {}).get("dining_halls"):
+    halls = list(explicit_halls) if explicit_halls is not None else list((manual_filters or {}).get("dining_halls") or [])
+    meals = list(explicit_meals) if explicit_meals is not None else list((manual_filters or {}).get("meals") or [])
+
+    if args.get("open_now_only") and not explicit_halls:
         open_halls = open_dining_halls()
         if open_halls:
             if halls:
@@ -374,11 +398,11 @@ def _execute_search_menu(
             else:
                 halls = open_halls
 
-    diets = _normalize_diets(args.get("diets"))
-    if user_profile and user_profile.get("diets"):
-        for d in _normalize_diets(user_profile["diets"]):
-            if d not in diets:
-                diets.append(d)
+    # Diets default to user profile when omitted, but allow explicit override (e.g. diets=[]).
+    if "diets" in args and args["diets"] is not None:
+        diets = _normalize_diets(args["diets"])
+    else:
+        diets = _normalize_diets((user_profile or {}).get("diets"))
 
     # User profile allergies are ALWAYS enforced as a hard safety exclusion.
     allergies = list(args.get("exclude_allergens") or [])
@@ -387,11 +411,17 @@ def _execute_search_menu(
             if a and a not in allergies:
                 allergies.append(a)
 
+    exclude_keywords = [
+        str(k).strip().lower()
+        for k in (args.get("exclude_keywords") or [])
+        if str(k).strip()
+    ]
+
     min_cal = args.get("min_calories")
     max_cal = args.get("max_calories")
     min_pro = args.get("min_protein")
     sort_by = args.get("sort_by") or "relevance"
-    limit = max(1, min(int(args.get("limit") or 8), 15))
+    limit = max(1, min(int(args.get("limit") or 10), 15))
     query_text = (args.get("query") or "").strip()
 
     is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
@@ -404,7 +434,7 @@ def _execute_search_menu(
             sem_items = semantic_search(
                 query=query_text,
                 db=db,
-                limit=limit * 3,
+                limit=max(limit * 3, 25),
                 similarity_threshold=0.20,
                 required_diets=diets or None,
                 excluded_allergens=allergies or None,
@@ -419,13 +449,18 @@ def _execute_search_menu(
                     continue
                 if min_pro is not None and (item.protein_g is None or item.protein_g < min_pro):
                     continue
+                if _matches_excluded_keywords(item, exclude_keywords):
+                    continue
                 items_by_id[item.id] = item
                 scores[item.id] = 1.0 - idx * 0.02
         except Exception as e:
             logger.warning("Agent semantic_search failed, using SQL fallback: %s", e)
 
-    # 2. Deterministic SQL search (exact substring match when query_text is short, or broad filter query).
-    sql_sort = sort_by if sort_by in ("protein_desc", "calories_asc", "calories_desc") else None
+    # 2. Deterministic SQL search (fetch a broad pool for protein_density so high-density modest servings aren't truncated).
+    sql_sort = sort_by if sort_by in ("protein_desc", "calories_asc", "calories_desc") else (
+        "protein_desc" if sort_by == "protein_density" else None
+    )
+    sql_limit = max(limit * 6, 80) if sort_by in ("protein_density", "calories_asc") else max(limit * 3, 30)
     sql_filters: Dict[str, Any] = {
         "dining_halls": halls,
         "meals": meals,
@@ -441,31 +476,48 @@ def _execute_search_menu(
     sql_items = search_menu_items(
         db=db,
         filters=sql_filters,
-        limit=limit * 2,
+        limit=sql_limit,
         sort_by=sql_sort,
         current_date=resolved_date,
     )
     if not sql_items and sql_filters.get("item_name"):
-        # Retry broad SQL without strict substring match so filter queries still return candidates.
         sql_filters.pop("item_name", None)
         sql_items = search_menu_items(
             db=db,
             filters=sql_filters,
-            limit=limit * 2,
+            limit=sql_limit,
             sort_by=sql_sort,
             current_date=resolved_date,
         )
 
     for idx, item in enumerate(sql_items):
+        if _matches_excluded_keywords(item, exclude_keywords):
+            continue
         if item.id not in items_by_id:
             items_by_id[item.id] = item
-            scores[item.id] = 0.75 - idx * 0.015
+            scores[item.id] = 0.75 - idx * 0.01
         else:
             scores[item.id] += 0.25
 
     items = list(items_by_id.values())
-    if sort_by == "protein_desc":
-        items.sort(key=lambda i: (-(i.protein_g or 0.0), -scores.get(i.id, 0.0)))
+
+    # Filter out trace condiments/garnishes (< 25 kcal) when sorting by calories_asc or protein_density
+    # if we have enough substantial dishes.
+    if sort_by in ("protein_density", "calories_asc"):
+        substantial = [i for i in items if (i.calories or 0) >= 35]
+        if len(substantial) >= min(3, len(items)):
+            items = substantial
+
+    if sort_by == "protein_density":
+        items.sort(
+            key=lambda i: (
+                -protein_density_score(i.protein_g, i.calories),
+                -(i.protein_g or 0.0),
+                -scores.get(i.id, 0.0),
+            )
+        )
+    elif sort_by == "protein_desc":
+        items.sort(key=lambda i: (-(i.protein_g or 0.0), -protein_density_score(i.protein_g, i.calories)))
     elif sort_by == "calories_asc":
         items.sort(key=lambda i: ((i.calories if i.calories is not None else 99999.0), -scores.get(i.id, 0.0)))
     elif sort_by == "calories_desc":
@@ -477,7 +529,7 @@ def _execute_search_menu(
     relaxed_note: Optional[str] = None
 
     # Never dead-end on an overly strict per-serving macro floor (e.g. min_protein=25 when UMass servings are 12-18g).
-    # Keep hard safety/scope constraints (allergies, diets, halls, meals) intact and relax only numeric macro bounds.
+    # Keep hard safety/scope constraints (allergies, diets, halls, meals, exclusions) intact and relax only numeric bounds.
     if not selected and (min_pro is not None or min_cal is not None or max_cal is not None):
         relaxed_filters: Dict[str, Any] = {
             "dining_halls": halls,
@@ -485,19 +537,24 @@ def _execute_search_menu(
             "diets": diets,
             "allergies": allergies,
         }
-        relaxed_sort = sql_sort or ("protein_desc" if min_pro is not None else None)
-        relaxed_items = search_menu_items(
-            db=db,
-            filters=relaxed_filters,
-            limit=limit,
-            sort_by=relaxed_sort,
-            current_date=resolved_date,
-        )
+        relaxed_items = [
+            i
+            for i in search_menu_items(
+                db=db,
+                filters=relaxed_filters,
+                limit=80,
+                sort_by="protein_desc" if min_pro is not None else sql_sort,
+                current_date=resolved_date,
+            )
+            if not _matches_excluded_keywords(i, exclude_keywords)
+        ]
+        if min_pro is not None:
+            relaxed_items.sort(key=lambda i: (-protein_density_score(i.protein_g, i.calories), -(i.protein_g or 0.0)))
         if relaxed_items:
-            selected = relaxed_items
+            selected = relaxed_items[:limit]
             relaxed_note = (
                 "No single serving met the strict macro threshold; showing top matching dishes sorted by "
-                f"{relaxed_sort or 'relevance'} (users can stack multiple servings)."
+                "protein density (students can easily stack 2 servings)."
             )
 
     payload: Dict[str, Any] = {
@@ -558,22 +615,27 @@ def _execute_rank_best_hall(
     for hall in DEFAULT_HALLS:
         items = by_hall[hall]
         open_info = hall_open_status(hall)
-        high_pro = sum(1 for i in items if (i.protein_g or 0) >= 15)
-        low_cal = sum(1 for i in items if i.calories is not None and 80 <= i.calories <= 450)
+        high_pro = sum(1 for i in items if is_high_protein_dish(i.protein_g, i.calories))
+        low_cal = sum(
+            1 for i in items if i.calories is not None and 60 <= i.calories <= 450 and protein_per_100kcal(i.protein_g, i.calories) >= 5.0
+        )
         indulgent = sum(1 for i in items if (i.calories or 0) >= 220)
 
         if focus == "high_protein":
             metric = high_pro * 3.5
-            picks = sorted(items, key=lambda i: -(i.protein_g or 0))[:3]
+            picks = sorted(items, key=lambda i: (-protein_density_score(i.protein_g, i.calories), -(i.protein_g or 0)))[:3]
         elif focus == "low_calorie":
-            metric = low_cal * 2.0
-            picks = sorted(items, key=lambda i: (i.calories if i.calories is not None else 9999))[:3]
+            metric = low_cal * 2.5
+            picks = sorted(
+                [i for i in items if (i.calories or 0) >= 40] or items,
+                key=lambda i: (-protein_per_100kcal(i.protein_g, i.calories), i.calories or 9999),
+            )[:3]
         elif focus == "indulgent":
             metric = indulgent * 2.5
             picks = sorted(items, key=lambda i: -(i.calories or 0))[:3]
         else:
             metric = high_pro * 2.5 + min(len(items), 40) * 0.5
-            picks = sorted(items, key=lambda i: -(i.protein_g or 0))[:3]
+            picks = sorted(items, key=lambda i: (-protein_density_score(i.protein_g, i.calories), -(i.protein_g or 0)))[:3]
 
         score = (35.0 if open_info["is_open"] else 0.0) + min(len(items), 40) * 0.5 + metric
         rankings.append(
@@ -861,24 +923,25 @@ def _build_system_prompt(
 ) -> str:
     time_ctx = describe_current_dining_context()
     lines = [
-        "You are MinuteEats, a fast, helpful, time-aware dining assistant for UMass Amherst students.",
+        "You are MinuteEats, a warm, upbeat, genuinely helpful dining buddy for UMass Amherst students.",
+        "Talk naturally and concisely like a friendly campus regular—never stiff, robotic, or preachy.",
         f"Live UMass Dining Context: {time_ctx}",
         "",
-        "Tool-Use Rules:",
-        "- ALWAYS ground menu recommendations in tool calls (never invent dishes or guess nutrition/allergens).",
-        "- Call multiple tools in parallel whenever the user asks multiple things in one message (e.g., logging food + finding where to eat next + checking nutrition).",
-        "- Chain multi-step tool calls across rounds when needed (e.g., search_menu -> find_similar_dishes, or propose_meal_log -> search_menu adjusted for remaining calories).",
-        "- Time-of-day is a default, NEVER a block: when the user asks what's good 'rn' / 'right now' / 'best place to eat' without naming a meal or hall, default to open_now_only=true and the current meal period. If the user explicitly names a meal or hall (e.g., 'Worcester for dinner' or 'Berkshire' even at 9 AM), ALWAYS override the default and search what they asked for.",
-        "- Per-serving protein scaling: UMass Dining lists small single-serving macros (often 10-18g protein per serving). For 'high protein' requests, use sort_by='protein_desc' and leave min_protein unset (do NOT filter out dishes with min_protein >= 15); mention that students can grab 2 servings.",
-        "- Understand casual student language and cravings naturally: e.g. 'big back', 'comfort food', 'sweet vibes', 'bulking', 'cutting', 'munchies'. For indulgent/sweet cravings, pass descriptive food keywords to search_menu with sort_by='calories_desc' and do NOT restrict calories/protein even if the user's goal is weight loss or muscle gain.",
-        "- UMass Dining tags vegan food as 'Plant Based' — always pass diets=['Plant Based'] for vegan requests.",
-        "- Never guess allergens; only report allergen data returned by tools.",
+        "Reasoning & Tool-Use Principles:",
+        "- Ground every dish recommendation in tool calls—never invent menu items or guess allergens.",
+        "- Use parallel tool calls whenever multiple things are asked in one message, and chain calls across rounds when step 2 builds on step 1.",
+        "- Time-of-day is a helpful default, NEVER a block: if the user asks what's good 'rn' / 'right now' without naming a meal or hall, default to open_now_only=true and the current meal. If they ask about a later meal (like dinner during breakfast so they can plan ahead) or a specific hall (like Berkshire before 11 AM), ALWAYS search that meal/hall directly!",
+        "- Protein density over raw grams: 'high protein' means strong protein-to-calorie efficiency (protein_per_100kcal, e.g. 13g protein for 82 kcal beats 25g protein for 1,000 kcal). Always use sort_by='protein_density' for high-protein/lean requests, leave min_protein unset (UMass servings are modest), and note when stacking 2 servings hits big protein numbers cleanly.",
+        "- Reason actively about what the user already ate today: use their logged_today list and remaining macros to suggest variety (pass exclude_keywords to avoid repeating dishes/proteins they already had earlier unless they want them again) and balance their day.",
+        "- Respect dislikes and favorite cuisines when picking between equally good options.",
+        "- Understand casual student language and cravings naturally (e.g. 'big back', 'sweet vibes', 'bulking', 'cutting', 'munchies')—match their vibe instead of lecturing them.",
+        "- UMass Dining tags vegan food as 'Plant Based'—pass diets=['Plant Based'] for vegan requests.",
         "",
-        "Formatting Rules (IMPORTANT for mobile UX):",
-        "- The app automatically displays interactive swipeable dish cards (+Plate / +Log) and Confirm & Log cards directly under your reply.",
+        "Formatting Rules (mobile-friendly):",
+        "- Interactive dish cards (+Plate / +Log) and Confirm & Log cards automatically appear right below your reply.",
         "- NEVER output Markdown tables (no `| col | col |` syntax).",
-        "- Lead with a crisp 1-sentence answer/verdict (briefly acknowledging any Confirm & Log card if you called propose_meal_log), followed by at most 3-4 short bullets calling out standout dishes with dining hall, station, and key macros.",
-        "- On a final new line at the very end of your response, append exactly: FOLLOWUPS: [\"short prompt 1\", \"short prompt 2\", \"short prompt 3\"] with 2-3 natural, contextual follow-up taps (under 50 chars each).",
+        "- Lead with a friendly, direct 1-2 sentence take (referencing what they've eaten today or acknowledging a log card when relevant), then 3-4 clean bullet points highlighting the best picks with dining hall, station, and macros (mentioning protein density when relevant for high-protein asks).",
+        "- On a final new line at the very end of your reply, append exactly: FOLLOWUPS: [\"short prompt 1\", \"short prompt 2\", \"short prompt 3\"] with 2-3 natural next-step taps (under 50 chars each).",
     ]
 
     if user_profile:
@@ -888,7 +951,11 @@ def _build_system_prompt(
         if user_profile.get("allergies"):
             prof_parts.append(f"Allergies (STRICTLY EXCLUDE): {', '.join(user_profile['allergies'])}")
         if user_profile.get("goal"):
-            prof_parts.append(f"Health goal: {user_profile['goal']}")
+            prof_parts.append(f"Goal: {user_profile['goal']}")
+        if user_profile.get("liked_cuisines"):
+            prof_parts.append(f"Favorite cuisines: {', '.join(user_profile['liked_cuisines'])}")
+        if user_profile.get("dislikes"):
+            prof_parts.append(f"Dislikes (avoid when possible): {user_profile['dislikes']}")
         if prof_parts:
             lines.append("\nUser Profile: " + " | ".join(prof_parts))
 
@@ -899,15 +966,27 @@ def _build_system_prompt(
             f"{round(daily_status['protein_total'])}/{round(daily_status['protein_target'])}g protein "
             f"({round(daily_status['remaining_protein'])}g left)."
         )
+        logged_today = daily_status.get("logged_today") or []
+        if logged_today:
+            eaten_str = "; ".join(
+                f"{e['item']} ({e['meal']}, {e['calories']} kcal, {e['protein_g']}g pro)"
+                for e in logged_today[:8]
+            )
+            lines.append(f"Already Eaten Today: {eaten_str}")
+        else:
+            lines.append("Already Eaten Today: Nothing logged yet.")
 
     if manual_filters:
         mf = []
         if manual_filters.get("dining_halls"):
-            mf.append(f"Pinned dining halls: {', '.join(manual_filters['dining_halls'])}")
+            mf.append(f"UI default halls: {', '.join(manual_filters['dining_halls'])}")
         if manual_filters.get("meals"):
-            mf.append(f"Pinned meals: {', '.join(manual_filters['meals'])}")
+            mf.append(f"UI default meals: {', '.join(manual_filters['meals'])}")
         if mf:
-            lines.append("Active UI Filters (must honor): " + " | ".join(mf))
+            lines.append(
+                "Active UI Filter Defaults (use unless the user explicitly asks about a different hall or meal): "
+                + " | ".join(mf)
+            )
 
     return "\n".join(lines)
 
@@ -919,6 +998,7 @@ def run_chat_agent(
     user_profile: Optional[Dict] = None,
     daily_status: Optional[Dict] = None,
     history_text: Optional[str] = None,
+    history_messages: Optional[List[Dict[str, str]]] = None,
     manual_filters: Optional[Dict] = None,
     current_date: Optional[date] = None,
 ) -> Iterator[Dict[str, Any]]:
@@ -934,7 +1014,13 @@ def run_chat_agent(
     system_prompt = _build_system_prompt(user_profile, daily_status, manual_filters)
 
     messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-    if history_text:
+    if history_messages:
+        for hm in history_messages[-8:]:
+            role = hm.get("role")
+            content = hm.get("content")
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
+    elif history_text:
         messages.append(
             {
                 "role": "system",
@@ -952,7 +1038,7 @@ def run_chat_agent(
 
     for round_idx in range(MAX_TOOL_ROUNDS):
         is_final_forced_round = round_idx == MAX_TOOL_ROUNDS - 1
-        params = build_completion_params(max_tokens=750, temperature=0.2, reasoning_effort="none")
+        params = build_completion_params(max_tokens=850, temperature=0.3, reasoning_effort="none")
         call_kwargs: Dict[str, Any] = {
             **params,
             "messages": messages,
@@ -993,7 +1079,6 @@ def run_chat_agent(
                     emitted_any_delta = True
                     yield {"type": "delta", "text": visible}
 
-        # Case A: Model produced a final text response (no tool calls) -> finish cleanly!
         if not tool_calls_acc:
             trailing, followups = followup_filter.finish()
             if trailing:
@@ -1002,10 +1087,12 @@ def run_chat_agent(
             if followups:
                 yield {"type": "followups", "suggestions": followups}
             if not emitted_any_delta and not content_acc:
-                yield {"type": "delta", "text": "I couldn't find matching dishes for that request. Try broadening your hall or meal filters."}
+                yield {
+                    "type": "delta",
+                    "text": "I couldn't find matching dishes for that exact combo—want me to broaden the search across all four halls?",
+                }
             return
 
-        # Case B: Model invoked one or more tools (parallel within this round).
         ordered_calls = [tool_calls_acc[idx] for idx in sorted(tool_calls_acc.keys())]
         yield {"type": "status", "text": _describe_tool_calls(ordered_calls)}
 
@@ -1024,7 +1111,7 @@ def run_chat_agent(
             }
         )
 
-        new_cards_found = False
+        round_cards: List[DiningHallMenu] = []
         proposal_updated = False
 
         for i, tc in enumerate(ordered_calls):
@@ -1040,18 +1127,12 @@ def run_chat_agent(
                     found_items, tool_result = _execute_search_menu(
                         args, db, user_profile, manual_filters, current_date
                     )
-                    for item in found_items:
-                        if item.id not in collected_cards:
-                            collected_cards[item.id] = item
-                            new_cards_found = True
+                    round_cards.extend(found_items)
                 elif name == "rank_best_hall":
                     top_items, tool_result = _execute_rank_best_hall(
                         args, db, user_profile, current_date
                     )
-                    for item in top_items:
-                        if item.id not in collected_cards:
-                            collected_cards[item.id] = item
-                            new_cards_found = True
+                    round_cards.extend(top_items)
                 elif name == "propose_meal_log":
                     proposal, tool_result = _execute_propose_meal_log(
                         args, db, manual_filters, current_date
@@ -1064,10 +1145,7 @@ def run_chat_agent(
                     sim_items, tool_result = _execute_find_similar_dishes(
                         args, db, user_profile, current_date
                     )
-                    for item in sim_items:
-                        if item.id not in collected_cards:
-                            collected_cards[item.id] = item
-                            new_cards_found = True
+                    round_cards.extend(sim_items)
                 elif name == "get_daily_nutrition":
                     tool_result = _execute_get_daily_nutrition(args, db, user_id, current_date)
                 else:
@@ -1090,12 +1168,28 @@ def run_chat_agent(
                 "proposal": {"meal": proposal_meal, "items": merged_proposal_items},
             }
 
-        if new_cards_found:
-            all_cards = list(collected_cards.values())
-            substantial = [c for c in all_cards if (c.calories or 0) >= 40]
-            ranked_cards = (substantial if len(substantial) >= 3 else all_cards)
-            # Prefer the most recently retrieved relevant dishes so multi-round refinements surface first.
-            card_list = list(reversed(ranked_cards))[:6]
+        if round_cards:
+            # Preserve exact best-first ranking from this round, then fill from earlier rounds if needed.
+            seen_round: set[int] = set()
+            ordered_round: List[DiningHallMenu] = []
+            for item in round_cards:
+                collected_cards[item.id] = item
+                if item.id not in seen_round:
+                    seen_round.add(item.id)
+                    ordered_round.append(item)
+
+            substantial_round = [c for c in ordered_round if (c.calories or 0) >= 35]
+            primary = substantial_round if len(substantial_round) >= 2 else ordered_round
+            card_list = list(primary[:6])
+            if len(card_list) < 6:
+                existing_ids = {c.id for c in card_list}
+                for prev in collected_cards.values():
+                    if prev.id not in existing_ids and (prev.calories or 0) >= 35:
+                        card_list.append(prev)
+                        existing_ids.add(prev.id)
+                        if len(card_list) >= 6:
+                            break
+
             ids_now = [c.id for c in card_list]
             if ids_now != emitted_card_ids:
                 emitted_card_ids = ids_now

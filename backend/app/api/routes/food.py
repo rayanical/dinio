@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.dining_schedule import DEFAULT_HALLS, current_umass_meal, hall_open_status
+from app.core.nutrition import is_high_protein_dish, protein_density_score, protein_per_100kcal
 from app.core.rag import _get_user_profile
 from app.core.retrieval import resolve_menu_date, search_menu_items
 from app.core.semantic_retrieval import semantic_search
@@ -208,25 +209,27 @@ def get_best_hall(
     for hall in DEFAULT_HALLS:
         items = by_hall[hall]
         open_info = hall_open_status(hall)
-        high_protein_count = sum(1 for i in items if (i.protein_g or 0) >= 15)
+        high_protein_count = sum(1 for i in items if is_high_protein_dish(i.protein_g, i.calories))
         low_cal_count = sum(
-            1 for i in items if i.calories is not None and 80 <= i.calories <= 450 and (i.protein_g or 0) >= 10
+            1 for i in items if i.calories is not None and 60 <= i.calories <= 450 and protein_per_100kcal(i.protein_g, i.calories) >= 5.0
         )
-        max_protein = max((i.protein_g or 0 for i in items), default=0.0)
+        max_density = max((protein_density_score(i.protein_g, i.calories) for i in items), default=0.0)
 
-        # Score favors open halls, matching variety, and goal-aligned standout dishes.
+        # Score favors open halls, matching variety, and goal-aligned protein-dense standout dishes.
         goal_metric = low_cal_count if wants_low_cal else high_protein_count
         score = (
             (30.0 if open_info["is_open"] else 0.0)
             + min(len(items), 40) * 0.6
             + goal_metric * 3.0
-            + min(max_protein, 45.0) * 0.4
+            + min(max_density, 60.0) * 0.3
         )
 
         top_picks = sorted(
             items,
             key=lambda i: (
-                -(i.protein_g or 0) if not wants_low_cal else (i.calories or 9999),
+                -protein_density_score(i.protein_g, i.calories)
+                if not wants_low_cal
+                else (-(protein_per_100kcal(i.protein_g, i.calories)), i.calories or 9999),
                 -(i.protein_g or 0),
             ),
         )[:3]

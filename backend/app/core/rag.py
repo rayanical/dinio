@@ -1,15 +1,15 @@
 """
 Chat orchestration entrypoints.
 
-Loads user profile + daily intake context and delegates to the native multi-step
-tool-calling agent in `app.core.agent` (with an offline fallback when OPENAI_API_KEY
-is not configured in isolated unit tests).
+Loads user profile (diets, allergies, dislikes, liked cuisines, goal) + daily intake
+context (including actual dishes logged today) and delegates to the native multi-step
+tool-calling agent in `app.core.agent`.
 """
 
 from datetime import date
 import json
 import os
-from typing import Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -36,7 +36,7 @@ def _normalize_diet(diet: str) -> str:
     return DIET_NAME_MAPPING.get(diet.lower(), diet)
 
 
-def _get_user_profile(db: Session, user_id: Optional[str] = None) -> Optional[Dict]:
+def _get_user_profile(db: Session, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if user_id is None:
         return None
     user = db.query(User).filter(User.id == user_id).first()
@@ -46,12 +46,20 @@ def _get_user_profile(db: Session, user_id: Optional[str] = None) -> Optional[Di
     raw_diets = [c.constraint for c in constraints if c.constraint_type == "preference"]
     diets = [_normalize_diet(d) for d in raw_diets]
     allergies = [c.constraint for c in constraints if c.constraint_type == "allergy"]
+    liked_cuisines = [c.constraint for c in constraints if c.constraint_type == "cuisine"]
+    dislikes = [c.constraint for c in constraints if c.constraint_type == "dislike"]
     goals = db.query(Goal).filter(Goal.user_id == user_id).all()
     goal = goals[0].goal if goals else None
-    return {"diets": diets, "allergies": allergies, "goal": goal}
+    return {
+        "diets": diets,
+        "allergies": allergies,
+        "goal": goal,
+        "liked_cuisines": liked_cuisines,
+        "dislikes": ", ".join(dislikes) if dislikes else "",
+    }
 
 
-def _get_daily_status(db: Session, user_id: Optional[str], current_date: Optional[date]) -> Optional[Dict]:
+def _get_daily_status(db: Session, user_id: Optional[str], current_date: Optional[date]) -> Optional[Dict[str, Any]]:
     if not user_id:
         return None
 
@@ -60,25 +68,44 @@ def _get_daily_status(db: Session, user_id: Optional[str], current_date: Optiona
     if goal and goal.calories_target is not None and goal.protein_target is not None:
         cal_target = goal.calories_target
         protein_target = goal.protein_target
+        _, _, carbs_target, fat_target = goal_to_targets(goal.goal)
     else:
-        cal_target, protein_target, _, _ = goal_to_targets(goal.goal if goal else None)
+        cal_target, protein_target, carbs_target, fat_target = goal_to_targets(goal.goal if goal else None)
 
     entries = (
         db.query(DietHistory)
         .filter(DietHistory.user_id == user_id)
         .filter(DietHistory.date == target_date)
+        .order_by(DietHistory.id.desc())
         .all()
     )
     calories_total = sum(e.calories or 0 for e in entries)
     protein_total = sum(e.protein_g or 0 for e in entries)
+    carbs_total = sum(getattr(e, "carbs_g", 0) or 0 for e in entries)
+    fat_total = sum(getattr(e, "fat_g", 0) or 0 for e in entries)
+
+    logged_today = [
+        {
+            "item": e.item,
+            "meal": e.mealtime,
+            "calories": round(e.calories or 0),
+            "protein_g": round(e.protein_g or 0, 1),
+        }
+        for e in entries[:15]
+    ]
 
     return {
         "calories_total": calories_total,
         "calories_target": cal_target,
         "protein_total": protein_total,
         "protein_target": protein_target,
+        "carbs_total": carbs_total,
+        "carbs_target": carbs_target,
+        "fat_total": fat_total,
+        "fat_target": fat_target,
         "remaining_calories": max(cal_target - calories_total, 0),
         "remaining_protein": max(protein_target - protein_total, 0),
+        "logged_today": logged_today,
     }
 
 
@@ -91,6 +118,7 @@ def rag_answer_stream(
     db: Session,
     user_id: Optional[str] = None,
     history_text: Optional[str] = None,
+    history_messages: Optional[List[Dict[str, str]]] = None,
     manual_filters: Optional[Dict] = None,
     current_date: Optional[date] = None,
 ) -> Iterator[str]:
@@ -106,6 +134,7 @@ def rag_answer_stream(
             user_profile=user_profile,
             daily_status=daily_status,
             history_text=history_text,
+            history_messages=history_messages,
             manual_filters=manual_filters,
             current_date=current_date,
         ):
@@ -113,7 +142,6 @@ def rag_answer_stream(
                 yield evt["text"]
         return
 
-    # Offline fallback when OPENAI_API_KEY is unset (e.g., isolated unit tests).
     food_items = retrieve_food_items(
         query,
         db,
@@ -130,6 +158,7 @@ def rag_event_stream(
     db: Session,
     user_id: Optional[str] = None,
     history_text: Optional[str] = None,
+    history_messages: Optional[List[Dict[str, str]]] = None,
     manual_filters: Optional[Dict] = None,
     current_date: Optional[date] = None,
 ) -> Iterator[str]:
@@ -145,13 +174,13 @@ def rag_event_stream(
             user_profile=user_profile,
             daily_status=daily_status,
             history_text=history_text,
+            history_messages=history_messages,
             manual_filters=manual_filters,
             current_date=current_date,
         ):
             yield json.dumps(evt) + "\n"
         return
 
-    # Offline fallback when OPENAI_API_KEY is unset (e.g., isolated unit tests).
     yield json.dumps({"type": "status", "text": "Searching UMass dining menus..."}) + "\n"
     food_items = retrieve_food_items(
         query,

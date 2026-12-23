@@ -1,11 +1,12 @@
 """
 Nutrition Helpers.
 
-Maps textual goals to calorie/protein targets so downstream code can compute
-progress against a user's intent without changing the DB schema.
+Maps textual goals to calorie/protein targets and provides protein-density
+metrics used by chat search, Best Hall ranking, and the Meal Builder.
 """
 from __future__ import annotations
 
+import math
 from typing import Optional, Tuple
 
 # Default targets used when no goal is provided or goal is unrecognized.
@@ -28,25 +29,14 @@ GOAL_PRESETS = {
 
 
 def goal_to_targets(goal: Optional[str]) -> Tuple[int, int, int, int]:
-    """
-    Return (calories, protein, carbs, fat) targets for a textual goal.
-
-    Args:
-        goal: Goal text saved in the user's profile.
-
-    Returns:
-        Tuple[int, int, int, int]: A tuple containing targets for:
-        (calories, protein_g, carbs_g, fat_g).
-    """
+    """Return (calories, protein, carbs, fat) targets for a textual goal."""
     if not goal:
         return DEFAULT_CALORIES, DEFAULT_PROTEIN_G, DEFAULT_CARBS_G, DEFAULT_FAT_G
 
     normalized = goal.strip().lower()
-    # Exact match lookup first
     if normalized in GOAL_PRESETS:
         return GOAL_PRESETS[normalized]
 
-    # Fuzzy contains checks for common words
     if "lose" in normalized or "cut" in normalized:
         return GOAL_PRESETS["lose weight"]
     if "gain" in normalized or "bulk" in normalized:
@@ -55,3 +45,41 @@ def goal_to_targets(goal: Optional[str]) -> Tuple[int, int, int, int]:
         return GOAL_PRESETS["maintain"]
 
     return DEFAULT_CALORIES, DEFAULT_PROTEIN_G, DEFAULT_CARBS_G, DEFAULT_FAT_G
+
+
+def protein_per_100kcal(protein_g: Optional[float], calories: Optional[float]) -> float:
+    """
+    Grams of protein per 100 kcal.
+    Returns 0.0 for trace condiments/garnishes (< 25 kcal) so 1g/4kcal herbs don't
+    artificially dominate protein-density rankings.
+    """
+    if protein_g is None or calories is None or protein_g <= 0 or calories < 25:
+        return 0.0
+    return round((protein_g / calories) * 100.0, 1)
+
+
+def protein_density_score(protein_g: Optional[float], calories: Optional[float]) -> float:
+    """
+    Ranking score for 'high protein' dishes that prioritizes protein density
+    (g protein per 100 kcal) while favoring real portions over trace garnishes.
+    Example: 20g/100kcal -> 20 * log2(21) ≈ 87.8 vs 25g/1000kcal -> 2.5 * log2(26) ≈ 11.8.
+    """
+    if protein_g is None or calories is None or protein_g < 4 or calories < 35:
+        return 0.0
+    density = (protein_g / calories) * 100.0
+    # Smooth portion weight prevents 4g/25kcal snacks from beating 13g/82kcal chicken thighs
+    # while still keeping density (g per 100 kcal) as the dominant factor.
+    return round(density * math.log2(protein_g + 1.0), 2)
+
+
+def is_high_protein_dish(protein_g: Optional[float], calories: Optional[float]) -> bool:
+    """
+    True when a dish is genuinely protein-rich for a UMass Dining serving:
+    either >= 18g protein in a single serving OR >= 8g protein with >= 6.5g per 100 kcal
+    (>= 26% of calories from protein, e.g., 13.3g / 82 kcal chicken thigh).
+    """
+    if protein_g is None or calories is None or calories < 35:
+        return False
+    if protein_g >= 18:
+        return True
+    return protein_g >= 8 and protein_per_100kcal(protein_g, calories) >= 6.5
