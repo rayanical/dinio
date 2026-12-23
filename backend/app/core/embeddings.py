@@ -6,10 +6,7 @@ vectors for menu items. These embeddings are used for semantic search.
 """
 
 from typing import List, Optional
-from openai import OpenAI
-from app.core.config import OPENAI_API_KEY
-
-_client = OpenAI(api_key=OPENAI_API_KEY)
+from app.core.openai_client import get_openai_client
 
 EMBEDDING_MODEL = "text-embedding-3-small"
 EMBEDDING_DIMENSIONS = 1536
@@ -30,7 +27,7 @@ def get_embedding(text: str) -> List[float]:
         # Return zero vector for empty text
         return [0.0] * EMBEDDING_DIMENSIONS
 
-    response = _client.embeddings.create(
+    response = get_openai_client().embeddings.create(
         model=EMBEDDING_MODEL,
         input=text,
     )
@@ -55,7 +52,7 @@ def get_embeddings_batch(texts: List[str], batch_size: int = 100) -> List[List[f
         # Clean and handle empty strings
         batch = [t.strip() if t.strip() else " " for t in batch]
 
-        response = _client.embeddings.create(
+        response = get_openai_client().embeddings.create(
             model=EMBEDDING_MODEL,
             input=batch,
         )
@@ -99,7 +96,7 @@ def infer_ingredients_from_name(item_name: str) -> List[str]:
         List[str]: A list of inferred ingredient names.
     """
     try:
-        response = _client.chat.completions.create(
+        response = get_openai_client().chat.completions.create(
             model="gpt-4o-mini",
             messages=[
                 {

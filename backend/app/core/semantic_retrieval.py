@@ -65,13 +65,13 @@ def semantic_search(
     # Format embedding as PostgreSQL array literal
     embedding_literal = "[" + ",".join(map(str, query_embedding)) + "]"
 
-    # Build dynamic WHERE clause for pre-filtering
-    # CRITICAL: Always filter by today's date to avoid stale "ghost" menu items
-    from datetime import date
-    filter_date = current_date or date.today()
-    where_conditions = [f"embedding IS NOT NULL", f"last_updated = '{filter_date}'"]
+    from app.core.retrieval import resolve_menu_date
+
+    filter_date = resolve_menu_date(db, current_date)
+    where_conditions = ["embedding IS NOT NULL", "last_updated = :filter_date"]
     params = {
         "query_embedding": embedding_literal,
+        "filter_date": filter_date,
         "threshold": similarity_threshold,
         "limit": limit,
     }
@@ -223,7 +223,13 @@ def hybrid_retrieve(
     # 2. Try text-to-SQL for structured queries
     # Pass user_profile so GPT can generate SQL with dietary constraints
     if use_text_to_sql:
-        sql_items, error = text_to_sql_retrieve(query, db, limit=limit * 2, user_profile=user_profile)
+        sql_items, error = text_to_sql_retrieve(
+            query,
+            db,
+            limit=limit * 2,
+            user_profile=user_profile,
+            current_date=current_date,
+        )
         if not error and sql_items:
             for i, item in enumerate(sql_items):
                 # Apply hard constraints (diets, allergies) - goals are soft

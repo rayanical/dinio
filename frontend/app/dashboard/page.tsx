@@ -1,104 +1,149 @@
-/**
- * Dashboard Page.
- *
- * Displays a summary of the user's daily nutritional intake versus their goals.
- * Includes a progress bar for macros and a history table of logged items.
- *
- * @module app/dashboard/page
- */
-
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { createClient } from '@/lib/supabase/client';
+import { AlertCircle, ChefHat, Loader2, PlusCircle, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { useSession } from '@/lib/auth-client';
+import {
+    backendApiUrl,
+    getLocalDateString,
+    type DailyHistoryItemDTO,
+    type DailySummaryDTO,
+    type MacroSummaryDTO,
+} from '@/lib/api';
+import { AppShell } from '@/components/app-shell';
+import { PageLoader } from '@/components/page-loader';
 
-const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000';
-
-type MacroSummary = {
-    total: number;
-    target: number;
-};
-
-type HistoryItem = {
-    id: number;
-    item: string;
-    calories: number;
-    protein: number;
-    meal: string;
-};
-
-type DailySummary = {
-    status: string;
-    date: string;
-    goal: string | null;
-    calories: MacroSummary;
-    protein: MacroSummary;
-    history: HistoryItem[];
-};
-
-/**
- * Progress bar component for displaying nutrient consumption.
- */
-function ProgressBar({ label, summary }: { label: string; summary: MacroSummary }) {
+function ProgressBar({
+    label,
+    unit,
+    summary,
+}: {
+    label: string;
+    unit: string;
+    summary: MacroSummaryDTO;
+}) {
     const pct = summary.target > 0 ? Math.min(100, Math.round((summary.total / summary.target) * 100)) : 0;
+    const remaining = Math.max(Math.round(summary.target - summary.total), 0);
+
     return (
-        <div className="space-y-1">
-            <div className="flex items-center justify-between text-sm text-gray-700">
-                <span className="font-medium">{label}</span>
-                <span>
-                    {Math.round(summary.total)} / {Math.round(summary.target)}
+        <div className="space-y-2">
+            <div className="flex items-baseline justify-between gap-2 text-sm">
+                <span className="font-semibold text-stone-900">{label}</span>
+                <span className="tabular-nums text-stone-700">
+                    <strong className="text-stone-900">{Math.round(summary.total)}</strong> / {Math.round(summary.target)}{' '}
+                    {unit}
                 </span>
             </div>
-            <div className="w-full h-3 bg-gray-200 rounded-full overflow-hidden">
-                <div className="h-full bg-[#881C1B]" style={{ width: `${pct}%` }} />
+            <div className="w-full h-2.5 bg-stone-200 rounded-full overflow-hidden">
+                <div
+                    className="h-full bg-[#881C1C] rounded-full transition-all duration-300"
+                    style={{ width: `${pct}%` }}
+                />
             </div>
-            <p className="text-xs text-gray-500">{pct}% of target</p>
+            <div className="flex items-center justify-between text-xs text-stone-500 tabular-nums">
+                <span>{pct}% of daily target</span>
+                <span>{remaining} {unit} remaining</span>
+            </div>
         </div>
     );
 }
 
-/**
- * Table component listing logged food items for the day.
- */
-function HistoryTable({
+function HistoryList({
     items,
+    deletingId,
     onDelete,
 }: {
-    items: HistoryItem[];
+    items: DailyHistoryItemDTO[];
+    deletingId: number | null;
     onDelete: (id: number) => void;
 }) {
     if (items.length === 0) {
-        return <p className="text-sm text-gray-500">No food logged for this day.</p>;
+        return (
+            <div className="text-center py-8 px-4 rounded-xl border border-dashed border-stone-300 bg-stone-50 space-y-3">
+                <p className="text-sm text-stone-600">No food logged for this date yet.</p>
+                <Link
+                    href="/dashboard/log"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#881C1C] text-white text-sm font-medium hover:bg-[#6f1616]"
+                >
+                    <PlusCircle className="w-4 h-4" />
+                    Log Your First Meal
+                </Link>
+            </div>
+        );
     }
 
     return (
-        <div className="mt-6">
-            <h2 className="text-lg font-semibold text-gray-900 mb-2">Food History</h2>
-            <div className="overflow-hidden border rounded-lg">
+        <div className="space-y-3">
+            <h2 className="text-base font-semibold text-stone-900">Food History</h2>
+
+            {/* Mobile stacked cards */}
+            <div className="space-y-2.5 md:hidden">
+                {items.map((entry) => (
+                    <div
+                        key={entry.id}
+                        className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-stone-200 bg-white"
+                    >
+                        <div className="min-w-0">
+                            <p className="font-medium text-stone-900 text-sm truncate">{entry.item}</p>
+                            <p className="text-xs text-stone-500 capitalize mt-0.5 tabular-nums">
+                                {entry.meal} &middot; {Math.round(entry.calories)} kcal &middot; {Math.round(entry.protein || 0)}g protein
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => onDelete(entry.id)}
+                            disabled={deletingId === entry.id}
+                            aria-label={`Delete ${entry.item}`}
+                            className="w-10 h-10 shrink-0 rounded-lg text-stone-500 hover:text-red-600 hover:bg-red-50 inline-flex items-center justify-center transition-colors disabled:opacity-50"
+                        >
+                            {deletingId === entry.id ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                                <Trash2 className="w-4 h-4" />
+                            )}
+                        </button>
+                    </div>
+                ))}
+            </div>
+
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto border border-stone-200 rounded-xl bg-white">
                 <table className="w-full text-sm">
-                    <thead className="bg-gray-100">
+                    <thead className="bg-stone-50 text-stone-600 border-b border-stone-200">
                         <tr>
-                            <th className="px-3 py-2 text-left">Food</th>
-                            <th className="px-3 py-2 text-left">Meal</th>
-                            <th className="px-3 py-2 text-left">Calories</th>
-                            <th className="px-3 py-2 text-left">Protein (g)</th>
-                            <th className="px-3 py-2 text-right">Delete</th>
+                            <th className="px-4 py-2.5 text-left font-medium">Food</th>
+                            <th className="px-4 py-2.5 text-left font-medium">Meal</th>
+                            <th className="px-4 py-2.5 text-right font-medium">Calories</th>
+                            <th className="px-4 py-2.5 text-right font-medium">Protein</th>
+                            <th className="px-4 py-2.5 text-right font-medium">Action</th>
                         </tr>
                     </thead>
-                    <tbody>
+                    <tbody className="divide-y divide-stone-100">
                         {items.map((entry) => (
-                            <tr key={entry.id} className="border-t">
-                                <td className="px-3 py-2">{entry.item}</td>
-                                <td className="px-3 py-2 capitalize">{entry.meal}</td>
-                                <td className="px-3 py-2">{entry.calories}</td>
-                                <td className="px-3 py-2">{entry.protein}</td>
-                                <td className="px-3 py-2 text-right">
+                            <tr key={entry.id} className="hover:bg-stone-50/60">
+                                <td className="px-4 py-3 font-medium text-stone-900">{entry.item}</td>
+                                <td className="px-4 py-3 capitalize text-stone-600">{entry.meal}</td>
+                                <td className="px-4 py-3 text-right tabular-nums text-stone-800">
+                                    {Math.round(entry.calories)} kcal
+                                </td>
+                                <td className="px-4 py-3 text-right tabular-nums text-stone-800">
+                                    {Math.round(entry.protein || 0)}g
+                                </td>
+                                <td className="px-4 py-3 text-right">
                                     <button
+                                        type="button"
                                         onClick={() => onDelete(entry.id)}
-                                        className="text-red-600 hover:text-red-800"
+                                        disabled={deletingId === entry.id}
+                                        aria-label={`Delete ${entry.item}`}
+                                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-stone-500 hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50"
                                     >
-                                        🗑️
+                                        {deletingId === entry.id ? (
+                                            <Loader2 className="w-4 h-4 animate-spin" />
+                                        ) : (
+                                            <Trash2 className="w-4 h-4" />
+                                        )}
                                     </button>
                                 </td>
                             </tr>
@@ -110,233 +155,264 @@ function HistoryTable({
     );
 }
 
-function GoalSlider({
-    label,
-    min,
-    max,
-    step,
-    value,
-    onChange,
-}: {
-    label: string;
-    min: number;
-    max: number;
-    step: number;
-    value: number;
-    onChange: (val: number) => void;
-}) {
-    return (
-        <div className="space-y-1">
-            <label className="text-sm font-medium">
-                {label}: {value}
-            </label>
-            <input
-                type="range"
-                min={min}
-                max={max}
-                step={step}
-                value={value}
-                onChange={(e) => onChange(Number(e.target.value))}
-                className="w-full"
-            />
-        </div>
-    );
-}
-
-/**
- * Main Dashboard Page component.
- */
 export default function DashboardPage() {
-    const supabase = createClient();
     const router = useRouter();
+    const { data: session, isPending } = useSession();
 
-    const [userId, setUserId] = useState<string | null>(null);
-    const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().slice(0, 10));
-    const [summary, setSummary] = useState<DailySummary | null>(null);
+    const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateString());
+    const [summary, setSummary] = useState<DailySummaryDTO | null>(null);
     const [loading, setLoading] = useState<boolean>(true);
     const [error, setError] = useState<string | null>(null);
+    const [deletingId, setDeletingId] = useState<number | null>(null);
 
     const [editingGoals, setEditingGoals] = useState(false);
-    const [customCalories, setCustomCalories] = useState(2000);
-    const [customProtein, setCustomProtein] = useState(100);
+    const [savingGoals, setSavingGoals] = useState(false);
+    const [customCalories, setCustomCalories] = useState(2200);
+    const [customProtein, setCustomProtein] = useState(110);
+
+    const userId = session?.user?.id ?? null;
 
     useEffect(() => {
-        const checkAuth = async () => {
-            const { data, error } = await supabase.auth.getUser();
-            if (error || !data.user) {
-                router.push('/login');
-                return;
-            }
-            setUserId(data.user.id);
-        };
-        checkAuth();
-    }, [router, supabase]);
+        if (!isPending && !userId) {
+            router.replace('/login');
+        }
+    }, [isPending, userId, router]);
 
     const fetchSummary = useCallback(async () => {
         if (!userId) return;
         setLoading(true);
         setError(null);
         try {
-            const res = await fetch(`${BACKEND_URL}/api/users/${userId}/daily-summary?date=${selectedDate}`);
-            if (!res.ok) {
-                throw new Error(`Failed to load summary (status ${res.status})`);
+            const res = await fetch(backendApiUrl(`users/${userId}/daily-summary?date=${selectedDate}`));
+            if (res.status === 404) {
+                router.replace('/onboarding');
+                return;
             }
-            const json: DailySummary = await res.json();
+            if (!res.ok) {
+                throw new Error(`Failed to load summary (${res.status})`);
+            }
+            const json: DailySummaryDTO = await res.json();
             setSummary(json);
-
             setCustomCalories(json.calories.target);
             setCustomProtein(json.protein.target);
-        } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : 'Failed to load summary';
-            setError(message);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to load summary');
             setSummary(null);
         } finally {
             setLoading(false);
         }
-    }, [selectedDate, userId]);
+    }, [selectedDate, userId, router]);
 
     useEffect(() => {
         fetchSummary();
     }, [fetchSummary]);
 
-    if (!userId) {
-        return (
-            <main className="flex items-center justify-center h-screen bg-gray-50">
-                <p className="text-gray-600">Checking session...</p>
-            </main>
-        );
+    if (isPending || !userId) {
+        return <PageLoader label="Loading dashboard..." />;
     }
 
     const handleSaveGoals = async () => {
-        if (!userId) return;
-
+        setSavingGoals(true);
+        setError(null);
         try {
-            const res = await fetch(`${BACKEND_URL}/api/users/${userId}/goals`, {
+            const res = await fetch(backendApiUrl(`users/${userId}/goals`), {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ calories: customCalories, protein: customProtein }),
             });
-
             if (!res.ok) {
-                throw new Error(`Failed to save goals (status ${res.status})`);
+                throw new Error(`Failed to save goals (${res.status})`);
             }
-
             await fetchSummary();
             setEditingGoals(false);
-        } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : 'Failed to save goals';
-            setError(message);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to save goals');
+        } finally {
+            setSavingGoals(false);
         }
     };
 
     const handleDeleteEntry = async (logId: number) => {
-        if (!userId) return;
-
-        await fetch(`${BACKEND_URL}/api/users/${userId}/log-food/${logId}`, {
-            method: 'DELETE',
-        });
-
-        fetchSummary();
+        setDeletingId(logId);
+        setError(null);
+        try {
+            const res = await fetch(backendApiUrl(`users/${userId}/log-food/${logId}`), {
+                method: 'DELETE',
+            });
+            if (!res.ok) {
+                throw new Error('Could not delete entry.');
+            }
+            await fetchSummary();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not delete entry.');
+        } finally {
+            setDeletingId(null);
+        }
     };
 
     return (
-        <main className="min-h-screen bg-gray-50 p-6">
-            <div className="max-w-3xl mx-auto bg-white shadow-sm rounded-lg p-6 space-y-6">
-                <header className="flex items-center justify-between">
+        <AppShell>
+            <main className="max-w-4xl w-full mx-auto px-4 py-6 sm:py-8 space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div>
-                        <h1 className="text-2xl font-bold text-gray-900">Nutrition Dashboard</h1>
-                        <p className="text-sm text-gray-600">Daily intake vs targets</p>
+                        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-stone-900">
+                            Nutrition Dashboard
+                        </h1>
+                        <p className="text-sm text-stone-600 mt-0.5">Daily intake compared against your targets.</p>
                     </div>
-                    <div className="flex gap-2">
-                        <button onClick={() => router.push('/chat')} className="px-4 py-2 rounded-md bg-gray-900 text-white hover:bg-gray-700 text-sm">
-                            Chat
-                        </button>
-                            <button
-                                onClick={() => router.push('/dashboard/log')}
-                                className="px-4 py-2 rounded-md bg-[#881C1B] text-white hover:bg-[#6d1615] text-sm"
-                            >
-                                Log Food
-                            </button>
-                            <button
-                                onClick={() => router.push('/meal-builder')}
-                                className="px-4 py-2 rounded-md bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 text-sm"
-                            >
-                                Meal Builder
-                            </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                            href="/dashboard/log"
+                            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-[#881C1C] text-white text-sm font-medium hover:bg-[#6f1616]"
+                        >
+                            <PlusCircle className="w-4 h-4" />
+                            Log Food
+                        </Link>
+                        <Link
+                            href="/meal-builder"
+                            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-white border border-stone-300 text-stone-800 text-sm font-medium hover:bg-stone-50"
+                        >
+                            <ChefHat className="w-4 h-4" />
+                            Meal Builder
+                        </Link>
                     </div>
-                </header>
-
-                <div className="flex flex-wrap items-center gap-3">
-                    <label className="text-sm font-medium text-gray-700">Date:</label>
-                    <input
-                        type="date"
-                        value={selectedDate}
-                        onChange={(e) => setSelectedDate(e.target.value)}
-                        className="px-3 py-2 border border-gray-300 rounded-md"
-                    />
                 </div>
 
-                {loading && <p className="text-gray-600 text-sm">Loading summary...</p>}
-                {error && <p className="text-red-600 text-sm">{error}</p>}
-
-                {summary && !loading && !error && (
-                    <section className="space-y-4">
-                        <div className="flex items-center justify-between">
-                            <div>
-                                <p className="font-semibold text-gray-900">Goal</p>
-                                <p className="text-gray-600">{summary.goal || 'Not set'}</p>
-                            </div>
-                            <div className="flex gap-2">
-                                <button
-                                    onClick={() => setEditingGoals((prev) => !prev)}
-                                    className="px-3 py-1 bg-gray-200 rounded text-sm"
-                                >
-                                    {editingGoals ? 'Close' : 'Edit Goals'}
-                                </button>
-                            </div>
+                <div className="bg-white border border-stone-200 rounded-2xl p-5 sm:p-6 space-y-6">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-stone-100">
+                        <div className="flex items-center gap-2.5">
+                            <label htmlFor="summary-date" className="text-sm font-medium text-stone-700">
+                                Date
+                            </label>
+                            <input
+                                id="summary-date"
+                                type="date"
+                                value={selectedDate}
+                                onChange={(e) => setSelectedDate(e.target.value)}
+                                className="h-10 px-3 border border-stone-300 rounded-lg text-sm text-stone-900 bg-white focus:outline-none focus:ring-2 focus:ring-[#881C1C]/30 focus:border-[#881C1C]"
+                            />
                         </div>
 
-                        {editingGoals && (
-                            <div className="p-4 mt-2 border rounded bg-gray-50 space-y-4">
-                                <GoalSlider
-                                    label="Calories"
-                                    min={1200}
-                                    max={4000}
-                                    step={50}
-                                    value={customCalories}
-                                    onChange={setCustomCalories}
-                                />
-                                <GoalSlider
-                                    label="Protein"
-                                    min={10}
-                                    max={300}
-                                    step={5}
-                                    value={customProtein}
-                                    onChange={setCustomProtein}
-                                />
-                                <div className="flex gap-2">
-                                    <button
-                                        onClick={handleSaveGoals}
-                                        className="px-3 py-1 bg-green-600 text-white rounded text-sm"
-                                    >
-                                        Save
-                                    </button>
-                                    <button
-                                        onClick={() => setEditingGoals(false)}
-                                        className="px-3 py-1 bg-gray-300 rounded text-sm"
-                                    >
-                                        Cancel
-                                    </button>
-                                </div>
-                            </div>
+                        {summary && (
+                            <button
+                                type="button"
+                                onClick={() => setEditingGoals((prev) => !prev)}
+                                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg border border-stone-300 bg-white text-stone-700 hover:bg-stone-50 text-sm font-medium"
+                            >
+                                <SlidersHorizontal className="w-4 h-4" />
+                                {editingGoals ? 'Close Targets' : 'Edit Targets'}
+                            </button>
                         )}
+                    </div>
 
-                        <ProgressBar label="Calories" summary={summary.calories} />
-                        <ProgressBar label="Protein" summary={summary.protein} />
-                        <HistoryTable items={summary.history || []} onDelete={handleDeleteEntry} />
-                    </section>
-                )}
-            </div>
-        </main>
+                    {loading && (
+                        <div className="py-10 flex items-center justify-center gap-2 text-sm text-stone-500">
+                            <Loader2 className="w-4 h-4 animate-spin text-[#881C1C]" />
+                            Loading daily summary...
+                        </div>
+                    )}
+
+                    {error && (
+                        <div
+                            role="alert"
+                            className="flex items-start gap-2.5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm"
+                        >
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>{error}</span>
+                        </div>
+                    )}
+
+                    {summary && !loading && (
+                        <div className="space-y-6">
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-stone-50 border border-stone-200 px-4 py-3">
+                                <span className="text-xs font-semibold uppercase tracking-wide text-stone-500">
+                                    Active Goal
+                                </span>
+                                <span className="text-sm font-semibold text-stone-900">
+                                    {summary.goal || 'Not set'}
+                                </span>
+                            </div>
+
+                            {editingGoals && (
+                                <div className="p-4 sm:p-5 rounded-xl border border-stone-200 bg-stone-50 space-y-4">
+                                    <div className="space-y-1.5">
+                                        <div className="flex justify-between text-sm">
+                                            <label htmlFor="cal-range" className="font-medium text-stone-800">
+                                                Daily Calories
+                                            </label>
+                                            <span className="font-semibold tabular-nums text-stone-900">
+                                                {customCalories} kcal
+                                            </span>
+                                        </div>
+                                        <input
+                                            id="cal-range"
+                                            type="range"
+                                            min={1200}
+                                            max={4000}
+                                            step={50}
+                                            value={customCalories}
+                                            onChange={(e) => setCustomCalories(Number(e.target.value))}
+                                            className="w-full accent-[#881C1C]"
+                                        />
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                        <div className="flex justify-between text-sm">
+                                            <label htmlFor="pro-range" className="font-medium text-stone-800">
+                                                Daily Protein
+                                            </label>
+                                            <span className="font-semibold tabular-nums text-stone-900">
+                                                {customProtein} g
+                                            </span>
+                                        </div>
+                                        <input
+                                            id="pro-range"
+                                            type="range"
+                                            min={40}
+                                            max={300}
+                                            step={5}
+                                            value={customProtein}
+                                            onChange={(e) => setCustomProtein(Number(e.target.value))}
+                                            className="w-full accent-[#881C1C]"
+                                        />
+                                    </div>
+
+                                    <div className="flex flex-wrap gap-2 pt-1">
+                                        <button
+                                            type="button"
+                                            onClick={handleSaveGoals}
+                                            disabled={savingGoals}
+                                            className="h-10 px-4 rounded-lg bg-[#881C1C] hover:bg-[#6f1616] text-white text-sm font-medium inline-flex items-center gap-1.5 disabled:opacity-60"
+                                        >
+                                            {savingGoals && <Loader2 className="w-4 h-4 animate-spin" />}
+                                            Save Targets
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setEditingGoals(false)}
+                                            disabled={savingGoals}
+                                            className="h-10 px-4 rounded-lg bg-white border border-stone-300 text-stone-700 hover:bg-stone-100 text-sm font-medium"
+                                        >
+                                            Cancel
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            <div className="grid sm:grid-cols-2 gap-6">
+                                <ProgressBar label="Calories" unit="kcal" summary={summary.calories} />
+                                <ProgressBar label="Protein" unit="g" summary={summary.protein} />
+                            </div>
+
+                            <HistoryList
+                                items={summary.history || []}
+                                deletingId={deletingId}
+                                onDelete={handleDeleteEntry}
+                            />
+                        </div>
+                    )}
+                </div>
+            </main>
+        </AppShell>
     );
 }

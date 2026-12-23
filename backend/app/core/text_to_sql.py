@@ -7,15 +7,15 @@ It includes rigorous sanitization to prevent SQL injection and unsafe operations
 
 import re
 import logging
-from typing import Optional, List, Tuple, Dict
-from openai import OpenAI
+from datetime import date
+from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import text
-from app.core.config import OPENAI_API_KEY
+from app.core.config import umass_today
+from app.core.openai_client import get_openai_client
 from app.models import DiningHallMenu
 
 logger = logging.getLogger(__name__)
-_client = OpenAI(api_key=OPENAI_API_KEY)
 
 # Schema description for GPT to understand the database structure
 SCHEMA_PROMPT = """You are a SQL query generator for a university dining hall menu database.
@@ -90,7 +90,11 @@ FORBIDDEN_KEYWORDS = [
 ]
 
 
-def generate_sql(user_query: str, user_profile: Optional[Dict] = None) -> str:
+def generate_sql(
+    user_query: str,
+    user_profile: Optional[Dict] = None,
+    filter_date: Optional[date] = None,
+) -> str:
     """
     Generate a SQL query from a natural language question.
 
@@ -123,7 +127,7 @@ def generate_sql(user_query: str, user_profile: Optional[Dict] = None) -> str:
             user_message += "\n\nFor diets: use 'DietType' = ANY(diet_types)"
             user_message += "\nFor allergens: use NOT ('Allergen' = ANY(allergens))"
     
-    response = _client.chat.completions.create(
+    response = get_openai_client().chat.completions.create(
         model="gpt-4o-mini",
         messages=[
             {"role": "system", "content": SCHEMA_PROMPT},
@@ -136,10 +140,10 @@ def generate_sql(user_query: str, user_profile: Optional[Dict] = None) -> str:
     sql = response.choices[0].message.content or ""
     logger.debug(f"Text-to-SQL generated: {sql[:200]}..." if len(sql) > 200 else f"Text-to-SQL generated: {sql}")
 
-    return sanitize_sql(sql)
+    return sanitize_sql(sql, filter_date=filter_date)
 
 
-def sanitize_sql(sql: str) -> str:
+def sanitize_sql(sql: str, filter_date: Optional[date] = None) -> str:
     """
     Sanitize and validate a SQL query for safety.
 
@@ -185,25 +189,25 @@ def sanitize_sql(sql: str) -> str:
     if "dining_hall_menu" not in sql.lower():
         raise ValueError("Query must reference dining_hall_menu table")
 
-    # FAILSAFE: Inject date filter if GPT forgot to include it
-    # This ensures we never return stale menu items
+    target_date = filter_date or umass_today()
+    date_literal = f"DATE '{target_date.isoformat()}'"
+    # Replace UTC CURRENT_DATE with the resolved UMass Eastern menu date.
+    sql = re.sub(r"\bCURRENT_DATE\b", date_literal, sql, flags=re.IGNORECASE)
+
     sql_lower = sql.lower()
-    if "last_updated" not in sql_lower or "current_date" not in sql_lower:
-        # Insert the date filter after WHERE (or add WHERE if missing)
+    if "last_updated" not in sql_lower:
         if " where " in sql_lower:
-            # Insert after WHERE
             where_pos = sql_lower.find(" where ") + 7
-            sql = sql[:where_pos] + "last_updated = CURRENT_DATE AND " + sql[where_pos:]
+            sql = sql[:where_pos] + f"last_updated = {date_literal} AND " + sql[where_pos:]
         else:
-            # No WHERE clause - add one before ORDER BY or LIMIT
             if " order by " in sql_lower:
                 order_pos = sql_lower.find(" order by ")
-                sql = sql[:order_pos] + " WHERE last_updated = CURRENT_DATE" + sql[order_pos:]
+                sql = sql[:order_pos] + f" WHERE last_updated = {date_literal}" + sql[order_pos:]
             elif " limit " in sql_lower:
                 limit_pos = sql_lower.find(" limit ")
-                sql = sql[:limit_pos] + " WHERE last_updated = CURRENT_DATE" + sql[limit_pos:]
+                sql = sql[:limit_pos] + f" WHERE last_updated = {date_literal}" + sql[limit_pos:]
             else:
-                sql = sql + " WHERE last_updated = CURRENT_DATE"
+                sql = sql + f" WHERE last_updated = {date_literal}"
 
     # Add LIMIT if not present
     if "LIMIT" not in sql_upper:
@@ -262,6 +266,7 @@ def text_to_sql_retrieve(
     limit: int = 10,
     user_profile: Optional[Dict] = None,
     manual_filters: Optional[Dict] = None,
+    current_date: Optional[date] = None,
 ) -> Tuple[List[DiningHallMenu], Optional[str]]:
     """
     Full pipeline: generate SQL from text and execute it.
@@ -306,7 +311,7 @@ def text_to_sql_retrieve(
             augmented_query = query + "\nConstraints: " + "; ".join(constraints)
 
     try:
-        sql = generate_sql(augmented_query, user_profile=user_profile)
+        sql = generate_sql(augmented_query, user_profile=user_profile, filter_date=current_date)
         items, error = execute_generated_sql(sql, db)
         if error:
             return [], error

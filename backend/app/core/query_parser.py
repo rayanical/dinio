@@ -4,10 +4,9 @@ import re
 import logging
 from typing import Dict, List, Optional, Literal
 
-from openai import OpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from app.core.config import OPENAI_API_KEY
+from app.core.openai_client import get_openai_client
 
 logger = logging.getLogger(__name__)
 
@@ -120,8 +119,6 @@ def _legacy_parse_user_query(query: str, user_profile: Optional[Dict] = None) ->
     return filters
 
 
-_client = OpenAI(api_key=OPENAI_API_KEY)
-
 SYSTEM_PROMPT = """
 You are a semantic router for dining-hall food search. Output a structured intent with filters.
 Map vague language to concrete constraints and keep results broad so multiple portions remain viable.
@@ -185,7 +182,7 @@ def ai_parse_query(query: str, user_profile: Optional[Dict] = None) -> SearchInt
     context_block = "\n".join(user_context_lines) if user_context_lines else "(no profile provided)"
 
     try:
-        response = _client.beta.chat.completions.parse(
+        response = get_openai_client().beta.chat.completions.parse(
             model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
@@ -235,5 +232,5 @@ def ai_parse_query(query: str, user_profile: Optional[Dict] = None) -> SearchInt
         )
 
 
-__all__ = ["SearchIntent", "SearchFilters", "ai_parse_query"]
+__all__ = ["SearchIntent", "SearchFilters", "ai_parse_query", "_legacy_parse_user_query"]
 

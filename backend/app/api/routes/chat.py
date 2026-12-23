@@ -1,81 +1,62 @@
-"""
-Chat API Routes.
+import logging
+from typing import Any, Dict, List, Optional
 
-This module provides the endpoints for the AI chat interface, handling
-request validation, history parsing, and response streaming.
-"""
-
-from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
-from datetime import date
-from sqlalchemy.orm import Session
-from app.core.database import SessionLocal
-from app.core.rag import rag_answer_stream
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.core.auth import verify_internal_user
+from app.core.config import umass_today
+from app.core.database import get_db
+from app.core.rag import rag_answer_stream
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
 
 class ManualFilters(BaseModel):
-    """
-    User-selected filters from the frontend UI.
-    
-    Attributes:
-        dining_halls (List[str]): List of halls to filter by (e.g. ["Worcester"]).
-        meals (List[str]): List of meals to filter by (e.g. ["Lunch"]).
-    """
     dining_halls: Optional[List[str]] = None
     meals: Optional[List[str]] = None
 
+
 class ChatRequest(BaseModel):
-    """
-    Incoming chat request payload.
-    
-    Attributes:
-        query (str): Simple string query (optional).
-        messages (List[Dict]): Full chat history from AI SDK (optional).
-        user_id (str): The requesting user's ID.
-        filters (ManualFilters): UI-applied filters.
-    """
-    # Either a plain query or full UI messages from the frontend AI SDK
     query: Optional[str] = None
     messages: Optional[List[Dict[str, Any]]] = None
     user_id: Optional[str] = None
-    filters: Optional[ManualFilters] = None  # Manual UI-selected filters
+    filters: Optional[ManualFilters] = None
 
-def get_db():
-    """Dependency to provide a database session."""
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
+def _extract_message_text(message: Dict[str, Any]) -> str:
+    parts = message.get("parts")
+    if isinstance(parts, list):
+        return "".join(
+            p.get("text", "") for p in parts if isinstance(p, dict) and p.get("type") == "text"
+        ).strip()
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    return ""
+
+
+@router.post("")
 @router.post("/")
-def chat(req: ChatRequest, db: Session = Depends(get_db)):
-    """
-    Streaming chat endpoint that yields text chunks.
-    
-    This endpoint processes the user's natural language query, retrieves relevant
-    menu data, and streams back an AI-generated response.
+def chat(
+    req: ChatRequest,
+    db: Session = Depends(get_db),
+    x_internal_secret: Optional[str] = Header(default=None),
+    x_authenticated_user_id: Optional[str] = Header(default=None),
+):
+    verified_user_id = verify_internal_user(
+        expected_user_id=req.user_id,
+        x_internal_secret=x_internal_secret,
+        x_authenticated_user_id=x_authenticated_user_id,
+    )
+    effective_user_id = verified_user_id or req.user_id
 
-    Args:
-        req (ChatRequest): The request payload containing query/messages and filters.
-        db (Session): Database session dependency.
-
-    Returns:
-        StreamingResponse: A text stream of the AI's response.
-    
-    Raises:
-        HTTPException: If query parsing fails or input is empty.
-    """
-    # Debug: log the user_id and filters being received
-    print(f"[Chat] Received request with user_id: {req.user_id}, filters: {req.filters}")
-    
     query: Optional[str] = None
     history_text: Optional[str] = None
-    
-    # Convert manual filters to dict for downstream use
+
     manual_filters: Optional[Dict[str, Any]] = None
     if req.filters:
         manual_filters = {}
@@ -84,36 +65,47 @@ def chat(req: ChatRequest, db: Session = Depends(get_db)):
         if req.filters.meals:
             manual_filters["meals"] = req.filters.meals
 
-    # Prefer messages if provided; otherwise fall back to query
     if req.messages:
-        # Extract last user message text and build a short textual history
         msgs = req.messages
-        # Find last user message for the query
         last_user = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
         if last_user:
-            parts = last_user.get("parts") or []
-            user_texts = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("type") == "text"]
-            query = "".join(user_texts).strip()
+            query = _extract_message_text(last_user)
 
-        # Build concise history from prior messages (limit to recent 6 total)
         prior = msgs[:-1][-6:] if len(msgs) > 1 else []
         lines: List[str] = []
         for m in prior:
             role = m.get("role", "assistant")
-            parts = m.get("parts") or []
-            text = "".join([p.get("text", "") for p in parts if isinstance(p, dict) and p.get("type") == "text"]).strip()
+            text = _extract_message_text(m)
             if text:
                 lines.append(f"{role.capitalize()}: {text}")
         history_text = "\n".join(lines) if lines else None
 
-    if query is None:
+    if not query:
         query = (req.query or "").strip()
 
     if not query:
         raise HTTPException(status_code=400, detail="Query cannot be empty")
 
+    stream_headers = {
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+    }
+
     try:
-        stream_gen = rag_answer_stream(query, db, user_id=req.user_id, history_text=history_text, manual_filters=manual_filters, current_date=date.today())
-        return StreamingResponse(stream_gen, media_type="text/plain")
+        stream_gen = rag_answer_stream(
+            query,
+            db,
+            user_id=effective_user_id,
+            history_text=history_text,
+            manual_filters=manual_filters,
+            current_date=umass_today(),
+        )
+        return StreamingResponse(stream_gen, media_type="text/plain", headers=stream_headers)
     except Exception as e:
-        return StreamingResponse(iter([f"Error processing query: {str(e)}"]), media_type="text/plain", status_code=500)
+        logger.exception("Chat streaming failed")
+        return StreamingResponse(
+            iter([f"Error processing query: {str(e)}"]),
+            media_type="text/plain",
+            status_code=500,
+            headers=stream_headers,
+        )

@@ -10,6 +10,7 @@ from typing import Dict, Optional, Iterator, List
 from datetime import date
 from sqlalchemy.orm import Session
 from app.models import User, Goal, DietaryConstraint, DietHistory
+from app.core.config import umass_today
 from app.core.retrieval import retrieve_food_items
 from app.core.generation import generate_answer
 from app.core.nutrition import goal_to_targets
@@ -84,7 +85,7 @@ def _get_daily_status(db: Session, user_id: Optional[str], current_date: Optiona
     if not user_id:
         return None
 
-    target_date = current_date or date.today()
+    target_date = current_date or umass_today()
 
     goal = db.query(Goal).filter(Goal.user_id == user_id).first()
     if goal and goal.calories_target is not None and goal.protein_target is not None:

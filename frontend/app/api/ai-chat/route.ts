@@ -1,84 +1,83 @@
-/**
- * AI Chat Streaming Route (Edge Runtime).
- *
- * This endpoint acts as an edge proxy between the frontend client and the 
- * Python/FastAPI backend. It forwards user messages or prompts to the backend
- * and streams the text response back to the client.
- *
- * @module api/ai-chat
- */
+import { getServerSession } from '@/lib/auth';
 
-// Use Edge runtime for lower latency streaming
-export const runtime = 'edge';
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
 
-/**
- * Interface definition for global process variable in Edge runtime.
- */
-interface GlobalWithProcess {
-    process?: { env?: { BACKEND_URL?: string } };
+function getChatEndpointUrl(): string {
+    const raw =
+        process.env.BACKEND_URL ||
+        process.env.NEXT_PUBLIC_BACKEND_URL ||
+        'http://127.0.0.1:8000';
+    const base = raw.replace(/\/api\/chat\/?$/, '').replace(/\/+$/, '');
+    return `${base}/api/chat`;
 }
 
-/**
- * The backend URL derived from environment variables.
- * Falls back to localhost if not defined.
- */
-const FASTAPI_URL = (globalThis as unknown as GlobalWithProcess).process?.env?.BACKEND_URL || 'http://localhost:8000/api/chat';
-
-/**
- * POST handler for the AI chat endpoint.
- *
- * Accepts a JSON body containing either a full message history (`messages`)
- * or a single prompt (`prompt`).
- *
- * @param {Request} req - The incoming request object.
- * @returns {Promise<Response>} A streaming response containing the AI's text output.
- */
 export async function POST(req: Request) {
     try {
-        const body = await req.json();
-        let response: Response;
+        const session = await getServerSession(req.headers);
+        if (!session?.user?.id) {
+            return new Response('Authentication required. Please sign in again.', { status: 401 });
+        }
 
-        // Prefer forwarding full messages (for memory). Fallback to single prompt format.
-        if (body.messages && Array.isArray(body.messages)) {
-            const user_id = req.headers.get('X-User-ID') || null;
-            // Forward manual filters if provided
-            const filters = body.filters || null;
-            response = await fetch(FASTAPI_URL, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    messages: body.messages,
-                    user_id,
-                    filters,
-                }),
-            });
-        } else if (body.prompt) {
-            response = await fetch(FASTAPI_URL, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    query: body.prompt,
-                    user_id: body.user_id || null,
-                }),
-            });
+        const body = (await req.json()) as {
+            messages?: unknown[];
+            prompt?: string;
+            filters?: { dining_halls?: string[]; meals?: string[] };
+        };
+
+        const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+            'X-Authenticated-User-Id': session.user.id,
+        };
+        if (process.env.INTERNAL_API_SECRET) {
+            headers['X-Internal-Secret'] = process.env.INTERNAL_API_SECRET;
+        }
+
+        let payload: Record<string, unknown>;
+        if (Array.isArray(body.messages)) {
+            payload = {
+                messages: body.messages,
+                user_id: session.user.id,
+                filters: body.filters || null,
+            };
+        } else if (typeof body.prompt === 'string' && body.prompt.trim()) {
+            payload = {
+                query: body.prompt.trim(),
+                user_id: session.user.id,
+                filters: body.filters || null,
+            };
         } else {
             return new Response('No prompt found', { status: 400 });
         }
 
+        const response = await fetch(getChatEndpointUrl(), {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+            cache: 'no-store',
+        });
+
         if (!response.ok) {
             const errorText = await response.text();
-            return new Response(`FastAPI backend error: ${response.status} ${errorText}`, { status: 502 });
+            return new Response(`Menu assistant error (${response.status}): ${errorText}`, {
+                status: 502,
+            });
         }
 
         if (!response.body) {
-            return new Response('FastAPI backend returned an empty response body', { status: 502 });
+            return new Response('Menu assistant returned an empty response.', { status: 502 });
         }
 
         return new Response(response.body, {
-            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+            headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+                'X-Accel-Buffering': 'no',
+            },
         });
     } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
-        return new Response(`An error occurred: ${message}`, { status: 500 });
+        return new Response(`Could not reach menu assistant: ${message}`, { status: 500 });
     }
 }

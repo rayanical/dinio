@@ -1,242 +1,294 @@
-/**
- * Onboarding Wizard.
- *
- * A multi-step form to collect user dietary preferences and goals after initial signup.
- * Steps:
- * 1. Welcome
- * 2. Dietary Constraints (Vegan, Allergies)
- * 3. Health Goals (Muscle gain, weight loss)
- * 4. Liked Cuisines
- * 5. Dislikes/Exclusions
- *
- * Submits the profile to the backend upon completion.
- *
- * @module app/onboarding/page
- */
-
 'use client';
-import { useState, useEffect } from 'react';
+
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { createClient } from '@/lib/supabase/client';
+import { AlertCircle, Check, Loader2 } from 'lucide-react';
+import { useSession } from '@/lib/auth-client';
+import { backendApiUrl } from '@/lib/api';
+import { BRAND } from '@/lib/brand';
+import { BrandMark } from '@/components/brand-mark';
+import { PageLoader } from '@/components/page-loader';
 
-const Checkbox = ({ label, isChecked, onChange }: { label: string; isChecked: boolean; onChange: () => void }) => (
-    <label className="flex items-center space-x-3 p-3 rounded-lg border border-gray-200 hover:bg-gray-50 transition-all cursor-pointer">
-        <input type="checkbox" checked={isChecked} onChange={onChange} className="h-5 w-5 rounded border-gray-300 text-[#881C1B] focus:ring-[#881C1B]" />
-        <span className="text-gray-800">{label}</span>
-    </label>
-);
-
-const SelectableCard = ({ title, isSelected, onClick }: { title: string; isSelected: boolean; onClick: () => void }) => (
-    <button
-        type="button"
-        onClick={onClick}
-        className={`flex-1 min-w-[200px] p-6 rounded-lg border-2 text-center transition-all ${
-            isSelected ? 'border-[#881C1B] bg-[#fff6f6]' : 'border-gray-200 bg-white hover:border-gray-300'
-        }`}
-    >
-        <span className={`font-semibold ${isSelected ? 'text-[#881C1B]' : 'text-gray-800'}`}>{title}</span>
-    </button>
-);
-
-const SelectableTag = ({ label, isSelected, onClick }: { label: string; isSelected: boolean; onClick: () => void }) => (
-    <button
-        type="button"
-        onClick={onClick}
-        className={`px-4 py-2 rounded-full border transition-all ${
-            isSelected ? 'bg-[#881C1B] text-white border-[#881C1B]' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
-        }`}
-    >
-        {label}
-    </button>
-);
+const DIET_OPTIONS = ['Vegan', 'Vegetarian', 'Halal', 'Kosher'] as const;
+const GOAL_OPTIONS = [
+    'Lose Weight',
+    'Maintain Weight',
+    'Gain Muscle / Weight',
+    'Just Exploring',
+] as const;
+const CUISINE_OPTIONS = [
+    'Mediterranean',
+    'East Asian',
+    'Tandoori / South Asian',
+    'Mexican / Latin American',
+    'Italian (Pizza, Pasta)',
+    'American Comfort',
+    'Salads & Sandwiches',
+] as const;
 
 export default function OnboardingPage() {
-    /**
-     * Collects dietary preferences, allergies, goals, liked cuisines, and dislikes across steps.
-     */
+    const router = useRouter();
+    const { data: session, isPending } = useSession();
+
     const [step, setStep] = useState(1);
     const [diets, setDiets] = useState<string[]>([]);
     const [allergies, setAllergies] = useState('');
-    const [goal, setGoal] = useState('');
+    const [goal, setGoal] = useState('Maintain Weight');
     const [cuisines, setCuisines] = useState<string[]>([]);
     const [dislikes, setDislikes] = useState('');
+    const [submitting, setSubmitting] = useState(false);
+    const [error, setError] = useState<string | null>(null);
 
-    const router = useRouter();
-    const supabase = createClient();
     const totalSteps = 5;
 
     useEffect(() => {
-        const checkUserSession = async () => {
-            const { data, error } = await supabase.auth.getUser();
-            if (error || !data.user) {
-                router.push('/');
-            }
-        };
-        checkUserSession();
-    }, [supabase, router]);
-
-    const toggleItem = (list: string[], setter: (list: string[]) => void, item: string) => {
-        if (list.includes(item)) {
-            setter(list.filter((i) => i !== item));
-        } else {
-            setter([...list, item]);
+        if (!isPending && !session?.user) {
+            router.replace('/login');
         }
+    }, [isPending, session, router]);
+
+    if (isPending || !session?.user) {
+        return <PageLoader label="Loading onboarding..." />;
+    }
+
+    const toggleItem = (list: string[], setter: (next: string[]) => void, item: string) => {
+        setter(list.includes(item) ? list.filter((i) => i !== item) : [...list, item]);
     };
 
-    const nextStep = () => setStep((prev) => (prev < totalSteps ? prev + 1 : prev));
-    const prevStep = () => setStep((prev) => (prev > 1 ? prev - 1 : prev));
-
     const handleSubmit = async () => {
+        setSubmitting(true);
+        setError(null);
         try {
-            const {
-                data: { user },
-            } = await supabase.auth.getUser();
-            if (!user) {
-                alert('Please log in first');
-                return;
-            }
-
             const allergyList = allergies
                 .split(',')
                 .map((s) => s.trim())
-                .filter((s) => s.length > 0);
+                .filter(Boolean);
 
-            const payload = {
-                user_id: user.id,
-                email: user.email || '',
-                diets: diets,
-                allergies: allergyList,
-                goal: goal,
-                dislikes: dislikes,
-                liked_cuisines: cuisines
-            };
-
-            const response = await fetch('http://localhost:8000/api/users/profile', {
+            const response = await fetch(backendApiUrl('users/profile'), {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify(payload),
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    user_id: session.user.id,
+                    email: session.user.email || '',
+                    diets,
+                    allergies: allergyList,
+                    goal,
+                    dislikes: dislikes.trim(),
+                    liked_cuisines: cuisines,
+                }),
             });
 
             if (!response.ok) {
-                throw new Error('Failed to save profile');
+                throw new Error('Could not save your profile right now. Please try again.');
             }
 
             router.push('/chat');
-        } catch {
-            alert('Failed to save profile. Is the backend running?');
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to save profile.');
+            setSubmitting(false);
         }
     };
 
-    const dietOptions = ['Vegan', 'Vegetarian', 'Halal', 'Kosher'];
-    const goalOptions = ['Lose Weight', 'Maintain Weight', 'Gain Muscle / Weight', 'Just Exploring'];
-    const cuisineOptions = ['Mediterranean', 'East Asian', 'Tandoori / South Asian', 'Mexican / Latin American', 'Italian (Pizza, Pasta)', 'American Comfort', 'Salads & Sandwiches'];
-
-    const Step1_Welcome = (
-        <div className="text-center">
-            <h1 className="text-3xl font-bold text-gray-900">Welcome to the UMass Dining Bot</h1>
-            <p className="mt-4 text-lg text-gray-600">
-                Let&#39;s create your personal nutrition profile. This will help me give you meal plans and recommendations tailored just for you.
-            </p>
-        </div>
-    );
-
-    const Step2_Constraints = (
-        <div>
-            <h2 className="text-2xl font-semibold text-gray-900">First, what should we avoid?</h2>
-            <p className="mt-2 text-gray-600">Select any dietary restrictions.</p>
-            <div className="mt-6 space-y-4">
-                <h3 className="font-medium text-gray-800">Diets</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {dietOptions.map((item) => (
-                        <Checkbox key={item} label={item} isChecked={diets.includes(item)} onChange={() => toggleItem(diets, setDiets, item)} />
-                    ))}
-                </div>
-                <h3 className="font-medium text-gray-800 pt-4">Allergies & Intolerances</h3>
-                <input
-                    type="text"
-                    value={allergies}
-                    onChange={(e) => setAllergies(e.target.value)}
-                    className="w-full px-3 py-2 mt-1 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-[#881C1B] focus:border-[#881C1B] text-gray-900"
-                    placeholder="e.g., Peanuts, Dairy, Gluten, Shellfish"
-                />
-            </div>
-        </div>
-    );
-
-    const Step3_Goals = (
-        <div>
-            <h2 className="text-2xl font-semibold text-gray-900">What are your primary health goals?</h2>
-            <p className="mt-2 text-gray-600">Knowing your goals helps me create meal plans that fit your needs.</p>
-            <div className="mt-6 flex flex-wrap gap-4 justify-center">
-                {goalOptions.map((item) => (
-                    <SelectableCard key={item} title={item} isSelected={goal === item} onClick={() => setGoal(item)} />
-                ))}
-            </div>
-        </div>
-    );
-
-    const Step4_Likes = (
-        <div>
-            <h2 className="text-2xl font-semibold text-gray-900">What do you *like* to eat?</h2>
-            <p className="mt-2 text-gray-600">Select any cuisines you enjoy.</p>
-            <div className="mt-6 flex flex-wrap gap-3">
-                {cuisineOptions.map((item) => (
-                    <SelectableTag key={item} label={item} isSelected={cuisines.includes(item)} onClick={() => toggleItem(cuisines, setCuisines, item)} />
-                ))}
-            </div>
-        </div>
-    );
-
-    const Step5_Dislikes = (
-        <div>
-            <h2 className="text-2xl font-semibold text-gray-900">Almost done! Anything you just plain dislike?</h2>
-            <p className="mt-2 text-gray-600">This helps me avoid suggesting foods you know you won&#39;t eat.</p>
-            <div className="mt-6">
-                <input
-                    type="text"
-                    value={dislikes}
-                    onChange={(e) => setDislikes(e.target.value)}
-                    className="w-full px-3 py-2 mt-1 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-[#881C1B] focus:border-[#881C1B] text-gray-900"
-                    placeholder="e.g., Olives, Spicy Food, Tofu, Mushrooms"
-                />
-            </div>
-        </div>
-    );
-
     return (
-        <main className="flex flex-col items-center justify-center h-screen bg-gray-100 p-4">
-            <div className="w-full max-w-2xl bg-white rounded-lg shadow-xl overflow-hidden">
-                <div className="w-full bg-gray-200">
-                    <div className="h-2 bg-[#881C1B] transition-all duration-300" style={{ width: `${(step / totalSteps) * 100}%` }}></div>
+        <main className="min-h-dvh flex flex-col items-center justify-center bg-stone-50 px-4 py-8">
+            <div className="w-full max-w-xl bg-white rounded-2xl border border-stone-200 shadow-xs overflow-hidden">
+                <div className="w-full bg-stone-100 h-1.5">
+                    <div
+                        className="h-full bg-[#881C1C] transition-all duration-300"
+                        style={{ width: `${(step / totalSteps) * 100}%` }}
+                    />
                 </div>
 
-                <div className="p-8 md:p-12 min-h-[400px] flex flex-col justify-center">
-                    {step === 1 && Step1_Welcome}
-                    {step === 2 && Step2_Constraints}
-                    {step === 3 && Step3_Goals}
-                    {step === 4 && Step4_Likes}
-                    {step === 5 && Step5_Dislikes}
+                <div className="px-6 pt-5 flex items-center justify-between text-xs font-medium text-stone-500">
+                    <span className="inline-flex items-center gap-2 text-stone-700">
+                        <BrandMark size="sm" className="w-5 h-5 rounded" />
+                        {BRAND.name} Setup
+                    </span>
+                    <span className="tabular-nums">
+                        Step {step} of {totalSteps}
+                    </span>
                 </div>
 
-                <div className="flex justify-between items-center p-4 bg-gray-50 border-t">
+                <div className="p-6 sm:p-8 min-h-[340px] flex flex-col justify-center">
+                    {error && (
+                        <div
+                            role="alert"
+                            className="mb-5 flex items-start gap-2.5 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm"
+                        >
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>{error}</span>
+                        </div>
+                    )}
+
+                    {step === 1 && (
+                        <div className="text-center space-y-4">
+                            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-stone-900">
+                                Welcome to {BRAND.name}
+                            </h1>
+                            <p className="text-base text-stone-600 leading-relaxed max-w-md mx-auto">
+                                Set up your dining profile once so chat answers and meal plans match your dietary needs and nutrition goals.
+                            </p>
+                        </div>
+                    )}
+
+                    {step === 2 && (
+                        <div className="space-y-5">
+                            <div>
+                                <h2 className="text-xl sm:text-2xl font-bold text-stone-900">
+                                    Dietary preferences and allergies
+                                </h2>
+                                <p className="mt-1 text-sm text-stone-600">
+                                    Select any diets you follow and list allergens to exclude.
+                                </p>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                {DIET_OPTIONS.map((item) => {
+                                    const checked = diets.includes(item);
+                                    return (
+                                        <button
+                                            key={item}
+                                            type="button"
+                                            onClick={() => toggleItem(diets, setDiets, item)}
+                                            className={`flex items-center justify-between min-h-12 px-4 py-3 rounded-xl border text-left text-sm font-medium transition-colors ${
+                                                checked
+                                                    ? 'border-[#881C1C] bg-red-50/70 text-[#881C1C]'
+                                                    : 'border-stone-200 bg-white text-stone-800 hover:bg-stone-50'
+                                            }`}
+                                        >
+                                            <span>{item}</span>
+                                            {checked && <Check className="w-4 h-4 shrink-0" />}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="space-y-1.5">
+                                <label htmlFor="allergies" className="block text-sm font-medium text-stone-700">
+                                    Allergies &amp; intolerances (comma-separated)
+                                </label>
+                                <input
+                                    id="allergies"
+                                    type="text"
+                                    value={allergies}
+                                    onChange={(e) => setAllergies(e.target.value)}
+                                    placeholder="e.g., Peanuts, Dairy, Gluten, Shellfish"
+                                    className="w-full h-11 px-3.5 border border-stone-300 rounded-lg text-base sm:text-sm text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#881C1C]/30 focus:border-[#881C1C]"
+                                />
+                            </div>
+                        </div>
+                    )}
+
+                    {step === 3 && (
+                        <div className="space-y-5">
+                            <div>
+                                <h2 className="text-xl sm:text-2xl font-bold text-stone-900">
+                                    Primary health goal
+                                </h2>
+                                <p className="mt-1 text-sm text-stone-600">
+                                    We use this to pick default daily calorie and protein targets. You can customize them anytime.
+                                </p>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                {GOAL_OPTIONS.map((item) => {
+                                    const selected = goal === item;
+                                    return (
+                                        <button
+                                            key={item}
+                                            type="button"
+                                            onClick={() => setGoal(item)}
+                                            className={`min-h-14 p-4 rounded-xl border-2 text-left font-medium text-sm transition-colors ${
+                                                selected
+                                                    ? 'border-[#881C1C] bg-red-50/70 text-[#881C1C]'
+                                                    : 'border-stone-200 bg-white text-stone-800 hover:border-stone-300'
+                                            }`}
+                                        >
+                                            {item}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {step === 4 && (
+                        <div className="space-y-5">
+                            <div>
+                                <h2 className="text-xl sm:text-2xl font-bold text-stone-900">
+                                    Cuisines you enjoy
+                                </h2>
+                                <p className="mt-1 text-sm text-stone-600">
+                                    Pick a few favorites so recommendations feel personal.
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap gap-2.5">
+                                {CUISINE_OPTIONS.map((item) => {
+                                    const selected = cuisines.includes(item);
+                                    return (
+                                        <button
+                                            key={item}
+                                            type="button"
+                                            onClick={() => toggleItem(cuisines, setCuisines, item)}
+                                            className={`min-h-10 px-4 py-2 rounded-full border text-sm font-medium transition-colors ${
+                                                selected
+                                                    ? 'bg-[#881C1C] text-white border-[#881C1C]'
+                                                    : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                                            }`}
+                                        >
+                                            {item}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {step === 5 && (
+                        <div className="space-y-5">
+                            <div>
+                                <h2 className="text-xl sm:text-2xl font-bold text-stone-900">
+                                    Any foods you dislike?
+                                </h2>
+                                <p className="mt-1 text-sm text-stone-600">
+                                    Optional. Tell us anything you would rather skip.
+                                </p>
+                            </div>
+                            <input
+                                type="text"
+                                value={dislikes}
+                                onChange={(e) => setDislikes(e.target.value)}
+                                placeholder="e.g., Olives, Spicy Food, Tofu, Mushrooms"
+                                className="w-full h-11 px-3.5 border border-stone-300 rounded-lg text-base sm:text-sm text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#881C1C]/30 focus:border-[#881C1C]"
+                            />
+                        </div>
+                    )}
+                </div>
+
+                <div className="flex justify-between items-center px-6 py-4 bg-stone-50 border-t border-stone-200 gap-3">
                     <button
-                        onClick={prevStep}
-                        className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${
-                            step === 1 ? 'text-gray-400 cursor-not-allowed' : 'text-gray-700 bg-gray-200 hover:bg-gray-300'
-                        }`}
-                        disabled={step === 1}
+                        type="button"
+                        onClick={() => setStep((s) => Math.max(1, s - 1))}
+                        disabled={step === 1 || submitting}
+                        className="h-10 px-4 rounded-lg text-sm font-medium text-stone-700 bg-white border border-stone-300 hover:bg-stone-100 disabled:opacity-40"
                     >
                         Back
                     </button>
+
                     {step < totalSteps ? (
-                        <button onClick={nextStep} className="px-6 py-2 rounded-md text-sm font-medium text-white bg-[#881C1B] hover:bg-[#6d1615]">
+                        <button
+                            type="button"
+                            onClick={() => setStep((s) => Math.min(totalSteps, s + 1))}
+                            className="h-10 px-6 rounded-lg text-sm font-medium text-white bg-[#881C1C] hover:bg-[#6f1616]"
+                        >
                             Next
                         </button>
                     ) : (
-                        <button onClick={handleSubmit} className="px-6 py-2 rounded-md text-sm font-medium text-white bg-green-600 hover:bg-green-700">
-                            Finish & Start Chatting
+                        <button
+                            type="button"
+                            onClick={handleSubmit}
+                            disabled={submitting}
+                            className="h-10 px-6 rounded-lg text-sm font-medium text-white bg-[#881C1C] hover:bg-[#6f1616] inline-flex items-center gap-2 disabled:opacity-60"
+                        >
+                            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                            Finish &amp; Start Chatting
                         </button>
                     )}
                 </div>

@@ -57,7 +57,11 @@ def scrape_menu_page(dining_hall_slug):
     url = f"{BASE_URL}/{dining_hall_slug}/menu"
 
     try:
-        page = requests.get(url)
+        page = requests.get(
+            url,
+            timeout=20,
+            headers={"User-Agent": "MinuteEatsMenuScraper/1.0 (+https://github.com/rayanical/minuteeats)"},
+        )
         page.raise_for_status()
     except requests.exceptions.RequestException:
         return []

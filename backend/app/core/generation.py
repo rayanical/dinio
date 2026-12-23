@@ -5,12 +5,9 @@ This module handles formatting data for the LLM and managing the OpenAI API
 interaction for generating natural language responses.
 """
 
-from typing import List, Dict, Optional, Iterator
-from openai import OpenAI
+from typing import Dict, Iterator, List, Optional
 from app.models import DiningHallMenu
-from app.core.config import OPENAI_API_KEY
-
-_client = OpenAI(api_key=OPENAI_API_KEY)
+from app.core.openai_client import get_openai_client
 
 def format_food_item(item: DiningHallMenu) -> str:
     """
@@ -78,7 +75,7 @@ def generate_answer(
     
     context_items = "\n\n---\n\n".join([format_food_item(item) for item in food_items])
     
-    system_prompt = """You are Dining Bot, a helpful assistant for UMass Dining. 
+    system_prompt = """You are MinuteEats, a helpful assistant for UMass Dining. 
 Answer the user's question using ONLY the provided menu data below. 
 Do not make up or invent any food items. 
 If the answer isn't in the provided data, say so clearly.
@@ -126,7 +123,7 @@ Instructions:
         )
     
     try:
-        stream = _client.chat.completions.create(
+        stream = get_openai_client().chat.completions.create(
             model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": system_prompt},
