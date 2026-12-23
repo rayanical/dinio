@@ -456,11 +456,9 @@ def _execute_search_menu(
         except Exception as e:
             logger.warning("Agent semantic_search failed, using SQL fallback: %s", e)
 
-    # 2. Deterministic SQL search (fetch a broad pool for protein_density so high-density modest servings aren't truncated).
-    sql_sort = sort_by if sort_by in ("protein_desc", "calories_asc", "calories_desc") else (
-        "protein_desc" if sort_by == "protein_density" else None
-    )
-    sql_limit = max(limit * 6, 80) if sort_by in ("protein_density", "calories_asc") else max(limit * 3, 30)
+    # 2. Deterministic SQL search (fetch a broad pool for protein_density or broad empty-query browsing).
+    sql_sort = sort_by if sort_by in ("protein_desc", "calories_asc", "calories_desc") else "protein_desc"
+    sql_limit = max(limit * 6, 100) if (sort_by in ("protein_density", "calories_asc") or not query_text) else max(limit * 3, 30)
     sql_filters: Dict[str, Any] = {
         "dining_halls": halls,
         "meals": meals,
@@ -522,6 +520,26 @@ def _execute_search_menu(
         items.sort(key=lambda i: ((i.calories if i.calories is not None else 99999.0), -scores.get(i.id, 0.0)))
     elif sort_by == "calories_desc":
         items.sort(key=lambda i: (-(i.calories or 0.0), -scores.get(i.id, 0.0)))
+    elif not query_text:
+        # Broad browsing with no search query: prefer substantial entrees and interleave across halls
+        # so results aren't monopolized alphabetically by Berkshire A-G items.
+        substantial = [i for i in items if (i.calories or 0) >= 80]
+        pool = substantial if len(substantial) >= limit else items
+        pool.sort(key=lambda i: (-protein_density_score(i.protein_g, i.calories), -(i.calories or 0.0)))
+        by_hall: Dict[str, List[DiningHallMenu]] = {}
+        for item in pool:
+            by_hall.setdefault(item.dining_hall, []).append(item)
+        interleaved: List[DiningHallMenu] = []
+        hall_lists = list(by_hall.values())
+        idx = 0
+        while len(interleaved) < limit and any(idx < len(lst) for lst in hall_lists):
+            for lst in hall_lists:
+                if idx < len(lst):
+                    interleaved.append(lst[idx])
+                    if len(interleaved) >= limit:
+                        break
+            idx += 1
+        items = interleaved
     else:
         items.sort(key=lambda i: -scores.get(i.id, 0.0))
 
@@ -932,7 +950,7 @@ def _build_system_prompt(
         "- Use parallel tool calls whenever multiple things are asked in one message, and chain calls across rounds when step 2 builds on step 1.",
         "- Time-of-day is a helpful default, NEVER a block: if the user asks what's good 'rn' / 'right now' without naming a meal or hall, default to open_now_only=true and the current meal. If they ask about a later meal (like dinner during breakfast so they can plan ahead) or a specific hall (like Berkshire before 11 AM), ALWAYS search that meal/hall directly!",
         "- Protein density over raw grams: 'high protein' means strong protein-to-calorie efficiency (protein_per_100kcal, e.g. 13g protein for 82 kcal beats 25g protein for 1,000 kcal). Always use sort_by='protein_density' for high-protein/lean requests, leave min_protein unset (UMass servings are modest), and note when stacking 2 servings hits big protein numbers cleanly.",
-        "- Reason actively about what the user already ate today: use their logged_today list and remaining macros to suggest variety (pass exclude_keywords to avoid repeating dishes/proteins they already had earlier unless they want them again) and balance their day.",
+        "- Reason actively about what the user already ate today: use their logged_today list and remaining macros to personalize advice and balance their day. Only pass exclude_keywords for foods already eaten today when the user explicitly asks to switch it up / wants variety / doesn't want repeats; for general asks like 'best high-protein dinner at Worcester', keep all dishes in the search so the true #1 picks show up, and casually mention a non-repeat backup if they had something similar earlier.",
         "- Respect dislikes and favorite cuisines when picking between equally good options.",
         "- Understand casual student language and cravings naturally (e.g. 'big back', 'sweet vibes', 'bulking', 'cutting', 'munchies')—match their vibe instead of lecturing them.",
         "- UMass Dining tags vegan food as 'Plant Based'—pass diets=['Plant Based'] for vegan requests.",
