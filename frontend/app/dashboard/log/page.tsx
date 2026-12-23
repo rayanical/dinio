@@ -12,6 +12,7 @@ import {
     PlusCircle,
     Search,
     Trash2,
+    Utensils,
     X,
 } from 'lucide-react';
 import { useSession } from '@/lib/auth-client';
@@ -24,6 +25,7 @@ import {
 } from '@/lib/api';
 import { AppShell } from '@/components/app-shell';
 import { PageLoader } from '@/components/page-loader';
+import { usePlate } from '@/components/plate-provider';
 
 type LogEntry = {
     id: number;
@@ -39,6 +41,7 @@ export default function FoodLogPage() {
     const router = useRouter();
     const { data: session, isPending } = useSession();
     const userId = session?.user?.id ?? null;
+    const { addItem: addToPlate, hasItem: isOnPlate } = usePlate();
 
     const [loading, setLoading] = useState(false);
     const [loggingItemId, setLoggingItemId] = useState<number | null>(null);
@@ -108,6 +111,15 @@ export default function FoodLogPage() {
             cancelled = true;
         };
     }, [userId, logDate]);
+
+    useEffect(() => {
+        if (!userId) return;
+        const onLogUpdated = () => {
+            void fetchDailyLog(userId, logDate);
+        };
+        window.addEventListener('minuteeats:log-updated', onLogUpdated);
+        return () => window.removeEventListener('minuteeats:log-updated', onLogUpdated);
+    }, [userId, logDate, fetchDailyLog]);
 
     if (isPending || !userId) {
         return <PageLoader label="Loading food log..." />;
@@ -480,17 +492,31 @@ export default function FoodLogPage() {
                                                             </div>
                                                         )}
                                                     </div>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleLog(item)}
-                                                        disabled={loggingItemId === item.id}
-                                                        className="shrink-0 h-10 px-4 rounded-lg bg-stone-900 text-white hover:bg-[#881C1C] text-sm font-medium transition-colors inline-flex items-center gap-1.5 disabled:opacity-60"
-                                                    >
-                                                        {loggingItemId === item.id && (
-                                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                                        )}
-                                                        Log
-                                                    </button>
+                                                    <div className="flex items-center gap-1.5 shrink-0">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => addToPlate(item)}
+                                                            className={`h-10 px-3 rounded-lg border text-sm font-medium inline-flex items-center gap-1 transition-colors ${
+                                                                isOnPlate(item.id)
+                                                                    ? 'bg-red-50 text-[#881C1C] border-red-200'
+                                                                    : 'bg-white text-stone-700 border-stone-300 hover:border-[#881C1C]'
+                                                            }`}
+                                                        >
+                                                            <Utensils className="w-3.5 h-3.5" />
+                                                            {isOnPlate(item.id) ? '+1' : 'Plate'}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleLog(item)}
+                                                            disabled={loggingItemId === item.id}
+                                                            className="h-10 px-4 rounded-lg bg-stone-900 text-white hover:bg-[#881C1C] text-sm font-medium transition-colors inline-flex items-center gap-1.5 disabled:opacity-60"
+                                                        >
+                                                            {loggingItemId === item.id && (
+                                                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                            )}
+                                                            Log
+                                                        </button>
+                                                    </div>
                                                 </div>
                                             ))}
                                         </div>

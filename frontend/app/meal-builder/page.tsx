@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { AlertCircle, CheckCircle2, ChefHat, Info, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChefHat, Info, Loader2, RefreshCw, Utensils } from 'lucide-react';
 import { useSession } from '@/lib/auth-client';
 import { backendApiUrl, getCurrentUmassMeal, getLocalDateString } from '@/lib/api';
 import { AppShell } from '@/components/app-shell';
 import { PageLoader } from '@/components/page-loader';
+import { usePlate } from '@/components/plate-provider';
 
 type MealPlanItem = {
     id: number;
@@ -36,6 +37,7 @@ export default function MealBuilderPage() {
     const router = useRouter();
     const { data: session, isPending } = useSession();
     const userId = session?.user?.id ?? null;
+    const { addItem: addToPlate, hasItem: isOnPlate } = usePlate();
 
     const [loading, setLoading] = useState(false);
     const [loggingIdx, setLoggingIdx] = useState<number | null>(null);
@@ -121,6 +123,15 @@ export default function MealBuilderPage() {
             cancelled = true;
             window.clearTimeout(timer);
         };
+    }, [userId, selectedDate, selectedHall, loadGapAndPlans]);
+
+    useEffect(() => {
+        if (!userId) return;
+        const onLogUpdated = () => {
+            void loadGapAndPlans(userId, selectedDate, selectedHall);
+        };
+        window.addEventListener('minuteeats:log-updated', onLogUpdated);
+        return () => window.removeEventListener('minuteeats:log-updated', onLogUpdated);
     }, [userId, selectedDate, selectedHall, loadGapAndPlans]);
 
     if (isPending || !userId) {
@@ -357,11 +368,37 @@ export default function MealBuilderPage() {
                                                         ))}
                                                     </div>
                                                 </div>
-                                                <div className="text-right text-xs sm:text-sm text-stone-600 shrink-0 tabular-nums">
-                                                    <p className="font-semibold text-stone-900">
-                                                        {Math.round(item.calories)} kcal
-                                                    </p>
-                                                    <p>{Math.round(item.protein)}g pro</p>
+                                                <div className="flex items-center gap-3 shrink-0">
+                                                    <div className="text-right text-xs sm:text-sm text-stone-600 tabular-nums">
+                                                        <p className="font-semibold text-stone-900">
+                                                            {Math.round(item.calories)} kcal
+                                                        </p>
+                                                        <p>{Math.round(item.protein)}g pro</p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            addToPlate({
+                                                                id: item.id,
+                                                                item: item.item,
+                                                                dining_hall: item.dining_hall,
+                                                                station: item.station,
+                                                                calories: item.calories,
+                                                                protein_g: item.protein,
+                                                                carbs_g: item.carbs ?? null,
+                                                                fat_g: item.fat ?? null,
+                                                            })
+                                                        }
+                                                        aria-label={`Add ${item.item} to plate`}
+                                                        className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition-colors ${
+                                                            isOnPlate(item.id)
+                                                                ? 'bg-red-50 text-[#881C1C] border-red-200'
+                                                                : 'bg-white text-stone-700 border-stone-200 hover:border-[#881C1C]'
+                                                        }`}
+                                                    >
+                                                        <Utensils className="w-3 h-3" />
+                                                        {isOnPlate(item.id) ? '+1' : 'Plate'}
+                                                    </button>
                                                 </div>
                                             </div>
                                         ))}

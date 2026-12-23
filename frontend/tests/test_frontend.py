@@ -158,6 +158,90 @@ class TestDiningAssistantUI:
                 body=json.dumps({"status": "success", "remaining": {"calories": 1300, "protein": 45}, "meals": []}),
             ),
         )
+        page.route(
+            "**/api/backend/food/best-hall*",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "meal": "Dinner",
+                        "meal_filtered": True,
+                        "menu_date": "2026-12-23",
+                        "personalized": True,
+                        "winner": "Worcester",
+                        "reason": "Worcester leads with 14 high-protein dishes out of 48 matches (Open until 12 AM).",
+                        "rankings": [
+                            {
+                                "dining_hall": "Worcester",
+                                "score": 92.4,
+                                "is_open": True,
+                                "status_label": "Open until 12 AM",
+                                "hours_label": "7 AM - 12 AM",
+                                "matching_dishes": 48,
+                                "high_protein_count": 14,
+                                "top_picks": [
+                                    {"id": 1, "item": "Grilled Chicken Breast", "station": "Grill", "calories": 280, "protein_g": 42}
+                                ],
+                            },
+                            {
+                                "dining_hall": "Berkshire",
+                                "score": 81.0,
+                                "is_open": True,
+                                "status_label": "Open until 12 AM",
+                                "hours_label": "11 AM - 12 AM",
+                                "matching_dishes": 40,
+                                "high_protein_count": 11,
+                                "top_picks": [],
+                            },
+                            {
+                                "dining_hall": "Franklin",
+                                "score": 70.0,
+                                "is_open": True,
+                                "status_label": "Open until 9 PM",
+                                "hours_label": "7 AM - 9 PM",
+                                "matching_dishes": 35,
+                                "high_protein_count": 8,
+                                "top_picks": [],
+                            },
+                            {
+                                "dining_hall": "Hampshire",
+                                "score": 68.0,
+                                "is_open": True,
+                                "status_label": "Open until 9 PM",
+                                "hours_label": "7 AM - 9 PM",
+                                "matching_dishes": 32,
+                                "high_protein_count": 7,
+                                "top_picks": [],
+                            },
+                        ],
+                    }
+                ),
+            ),
+        )
+        page.route(
+            "**/api/backend/users/*/weekly-trend*",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "status": "success",
+                        "streak_days": 3,
+                        "targets": {"calories": 2200, "protein": 110},
+                        "days": [
+                            {"date": "2026-12-17", "label": "Thu", "calories": 0, "protein": 0, "carbs": 0, "fat": 0, "item_count": 0},
+                            {"date": "2026-12-18", "label": "Fri", "calories": 1800, "protein": 95, "carbs": 190, "fat": 55, "item_count": 4},
+                            {"date": "2026-12-19", "label": "Sat", "calories": 0, "protein": 0, "carbs": 0, "fat": 0, "item_count": 0},
+                            {"date": "2026-12-20", "label": "Sun", "calories": 0, "protein": 0, "carbs": 0, "fat": 0, "item_count": 0},
+                            {"date": "2026-12-21", "label": "Mon", "calories": 2100, "protein": 115, "carbs": 210, "fat": 60, "item_count": 5},
+                            {"date": "2026-12-22", "label": "Tue", "calories": 2050, "protein": 108, "carbs": 200, "fat": 62, "item_count": 5},
+                            {"date": "2026-12-23", "label": "Wed", "calories": 900, "protein": 65, "carbs": 80, "fat": 25, "item_count": 2},
+                        ],
+                    }
+                ),
+            ),
+        )
 
         page.set_viewport_size({"width": 375, "height": 812})
         for route in ("/", "/chat", "/dashboard", "/dashboard/log", "/meal-builder", "/profile", "/onboarding", "/search"):

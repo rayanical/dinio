@@ -8,11 +8,14 @@ response generation from the LLM.
 
 from typing import Any, Dict, Iterator, List, Optional
 import json
+import re
 from datetime import date
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.models import DiningHallMenu, User, Goal, DietaryConstraint, DietHistory
 from app.core.config import umass_today
-from app.core.retrieval import retrieve_food_items
+from app.core.openai_client import build_completion_params, get_openai_client
+from app.core.retrieval import retrieve_food_items, search_menu_items
 from app.core.generation import generate_answer
 from app.core.nutrition import goal_to_targets
 
@@ -195,6 +198,191 @@ def _describe_search_scope(manual_filters: Optional[Dict], user_profile: Optiona
     return f"Searching {scope}..."
 
 
+LOG_INTENT_RE = re.compile(
+    r"\b(i\s+(just\s+)?(ate|had)|log\s+(this|my|a|an|\d+)|add\s+.+\s+to\s+my\s+log|track\s+that\s+i\s+ate)\b",
+    re.IGNORECASE,
+)
+
+
+class ParsedMealLogItem(BaseModel):
+    dish_query: str
+    servings: float = 1.0
+    dining_hall: Optional[str] = None
+
+
+class ParsedMealLog(BaseModel):
+    items: List[ParsedMealLogItem]
+    meal: Optional[str] = None
+
+
+def _is_meal_log_request(query: str) -> bool:
+    return bool(LOG_INTENT_RE.search(query))
+
+
+def _parse_and_match_log_request(
+    query: str,
+    db: Session,
+    manual_filters: Optional[Dict],
+    current_date: Optional[date],
+) -> Optional[Dict[str, Any]]:
+    """Extract dishes and serving counts from natural-language meal logging and match to Neon menu."""
+    parsed_items: List[ParsedMealLogItem] = []
+    detected_meal: Optional[str] = None
+
+    try:
+        resp = get_openai_client().chat.completions.parse(
+            **build_completion_params(max_tokens=250, temperature=0, reasoning_effort="none"),
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Extract the food items the user says they ate from a UMass dining hall. "
+                        "Return concise dish search terms (e.g. 'lemon pepper chicken thigh', 'brown rice'), "
+                        "numeric servings (default 1.0, e.g. 'two' -> 2.0, 'half' -> 0.5), optional dining_hall "
+                        "(Berkshire, Worcester, Franklin, Hampshire), and optional meal (Breakfast, Lunch, Dinner, Late Night)."
+                    ),
+                },
+                {"role": "user", "content": query},
+            ],
+            response_format=ParsedMealLog,
+        )
+        parsed = resp.choices[0].message.parsed
+        if parsed and parsed.items:
+            parsed_items = parsed.items[:5]
+            detected_meal = parsed.meal
+    except Exception:
+        # Lightweight regex fallback when OpenAI isn't available (e.g., offline unit tests)
+        cleaned = re.sub(
+            r"^(i\s+(just\s+)?(ate|had)|log|please\s+log)\s+",
+            "",
+            query.strip(),
+            flags=re.IGNORECASE,
+        )
+        servings = 1.0
+        qty_match = re.match(
+            r"^(\d+(?:\.\d+)?)\s*(?:x|servings?\s+of|plates?\s+of|bowls?\s+of)?\s+",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        if qty_match:
+            try:
+                servings = float(qty_match.group(1))
+            except ValueError:
+                servings = 1.0
+            cleaned = cleaned[qty_match.end():]
+        hall_match = re.search(r"\s+at\s+(worcester|berkshire|franklin|hampshire)\b.*$", cleaned, flags=re.IGNORECASE)
+        detected_hall = hall_match.group(1).title() if hall_match else None
+        cleaned = re.sub(r"\s+at\s+(worcester|berkshire|franklin|hampshire)\b.*$", "", cleaned, flags=re.IGNORECASE)
+        if cleaned.strip():
+            parsed_items = [
+                ParsedMealLogItem(
+                    dish_query=cleaned.strip(),
+                    servings=servings,
+                    dining_hall=detected_hall,
+                )
+            ]
+
+    if not parsed_items:
+        return None
+
+    default_halls = (manual_filters or {}).get("dining_halls") or []
+    default_meals = (manual_filters or {}).get("meals") or []
+    meal_name = detected_meal or (default_meals[0] if default_meals else None)
+
+    matched_proposals: List[Dict[str, Any]] = []
+    for req_item in parsed_items:
+        hall = req_item.dining_hall or (default_halls[0] if len(default_halls) == 1 else None)
+        matches = search_menu_items(
+            db=db,
+            filters={"item_name": req_item.dish_query, "dining_hall": hall},
+            limit=3,
+            current_date=current_date,
+        )
+        if not matches and hall:
+            matches = search_menu_items(
+                db=db,
+                filters={"item_name": req_item.dish_query},
+                limit=3,
+                current_date=current_date,
+            )
+        if not matches:
+            # Try individual meaningful words
+            words = [w for w in re.split(r"\W+", req_item.dish_query) if len(w) >= 4]
+            for word in words[:2]:
+                matches = search_menu_items(
+                    db=db,
+                    filters={"item_name": word, "dining_hall": hall},
+                    limit=3,
+                    current_date=current_date,
+                )
+                if matches:
+                    break
+
+        if matches:
+            best = matches[0]
+            servings = max(0.25, min(float(req_item.servings or 1.0), 6.0))
+            unit_cal = float(best.calories or 0.0)
+            unit_pro = float(best.protein_g or 0.0)
+            unit_carbs = float(best.carbs_g or 0.0)
+            unit_fat = float(best.fat_g or 0.0)
+            matched_proposals.append(
+                {
+                    "id": best.id,
+                    "item": best.item,
+                    "dining_hall": best.dining_hall,
+                    "station": getattr(best, "station", None),
+                    "servings": servings,
+                    "unit_calories": round(unit_cal, 1),
+                    "unit_protein_g": round(unit_pro, 1),
+                    "unit_carbs_g": round(unit_carbs, 1),
+                    "unit_fat_g": round(unit_fat, 1),
+                    "calories": round(unit_cal * servings, 1),
+                    "protein_g": round(unit_pro * servings, 1),
+                    "carbs_g": round(unit_carbs * servings, 1),
+                    "fat_g": round(unit_fat * servings, 1),
+                }
+            )
+
+    if not matched_proposals:
+        return None
+
+    return {
+        "meal": meal_name,
+        "items": matched_proposals,
+    }
+
+
+def _build_followups(
+    query: str,
+    manual_filters: Optional[Dict],
+    food_items: List[DiningHallMenu],
+) -> List[str]:
+    halls = (manual_filters or {}).get("dining_halls") or []
+    all_halls = ["Worcester", "Berkshire", "Franklin", "Hampshire"]
+    other_halls = [h for h in all_halls if h not in halls]
+    next_hall = other_halls[0] if other_halls else "Berkshire"
+
+    q_lower = query.lower()
+    suggestions: List[str] = []
+
+    if halls or any(h.lower() in q_lower for h in all_halls):
+        suggestions.append(f"Check {next_hall} instead")
+    else:
+        suggestions.append("Which dining hall is best for me right now?")
+
+    if "calorie" not in q_lower and "light" not in q_lower:
+        suggestions.append("Lower-calorie swaps under 400 kcal")
+    else:
+        suggestions.append("Show the highest protein options instead")
+
+    if food_items:
+        suggestions.append("Build a balanced 650 kcal plate from these")
+    else:
+        suggestions.append("What are the top high-protein dishes across campus today?")
+
+    return suggestions[:3]
+
+
 def rag_event_stream(
     query: str,
     db: Session,
@@ -203,9 +391,36 @@ def rag_event_stream(
     manual_filters: Optional[Dict] = None,
     current_date: Optional[date] = None,
 ) -> Iterator[str]:
-    """Yield NDJSON lines with dynamic status updates, matched menu cards, and streamed answer deltas."""
+    """Yield NDJSON lines with dynamic status updates, log proposals, matched menu cards, deltas, and follow-ups."""
     user_profile = _get_user_profile(db, user_id)
     daily_status = _get_daily_status(db, user_id, current_date)
+
+    # Fast path for natural-language meal logging ("I just ate 2 servings of...")
+    if _is_meal_log_request(query):
+        yield json.dumps({"type": "status", "text": "Matching your meal against today's UMass menus..."}) + "\n"
+        proposal = _parse_and_match_log_request(query, db, manual_filters, current_date)
+        if proposal:
+            yield json.dumps({"type": "log_proposal", "proposal": proposal}) + "\n"
+            total_cal = round(sum(i["calories"] for i in proposal["items"]))
+            total_pro = round(sum(i["protein_g"] for i in proposal["items"]))
+            names = ", ".join(
+                f"{i['servings']:g}x {i['item']} ({i['dining_hall']})" for i in proposal["items"]
+            )
+            summary_msg = (
+                f"I matched **{names}** — about **{total_cal} kcal** and **{total_pro}g protein** total. "
+                "Tap **Confirm & Log** below to add this to your daily log."
+            )
+            yield json.dumps({"type": "delta", "text": summary_msg}) + "\n"
+            yield json.dumps(
+                {
+                    "type": "followups",
+                    "suggestions": [
+                        "What should I eat next to hit my protein goal?",
+                        "Which dining hall is best for dinner tonight?",
+                    ],
+                }
+            ) + "\n"
+            return
 
     yield json.dumps({"type": "status", "text": _describe_search_scope(manual_filters, user_profile)}) + "\n"
 
@@ -231,3 +446,7 @@ def rag_event_stream(
 
     for chunk in generate_answer(query, food_items, user_profile, history_text, daily_status=daily_status):
         yield json.dumps({"type": "delta", "text": chunk}) + "\n"
+
+    yield json.dumps(
+        {"type": "followups", "suggestions": _build_followups(query, manual_filters, food_items)}
+    ) + "\n"

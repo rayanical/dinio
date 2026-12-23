@@ -292,7 +292,131 @@ def test_chat_streaming_works_with_and_without_trailing_slash(client):
         types = [e["type"] for e in events]
         assert "status" in types
         assert "items" in types
+        assert "followups" in types
         assert "".join(e["text"] for e in events if e["type"] == "delta") == "Try Grilled Chicken Breast at Worcester."
+        followup_ev = next(e for e in events if e["type"] == "followups")
+        assert len(followup_ev["suggestions"]) >= 2
+
+
+def test_chat_natural_language_meal_log_proposal(client):
+    import json
+
+    resp = client.post(
+        "/api/chat",
+        json={
+            "query": "I just ate 2 servings of Grilled Chicken Breast at Worcester",
+            "stream_events": True,
+        },
+    )
+    assert resp.status_code == 200
+    events = [json.loads(line) for line in resp.text.strip().splitlines() if line.strip()]
+    proposal_ev = next((e for e in events if e["type"] == "log_proposal"), None)
+    assert proposal_ev is not None
+    items = proposal_ev["proposal"]["items"]
+    assert len(items) == 1
+    assert items[0]["item"] == "Grilled Chicken Breast"
+    assert items[0]["dining_hall"] == "Worcester"
+    assert items[0]["servings"] == 2.0
+    assert items[0]["calories"] == 560.0
+    assert items[0]["protein_g"] == 84.0
+    assert any(e["type"] == "followups" for e in events)
+
+
+def test_best_hall_ranking_and_personalization(client):
+    # Anonymous call returns all 4 halls ranked with a winner.
+    resp = client.get("/api/food/best-hall", params={"meal": "dinner"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["personalized"] is False
+    assert body["winner"] in {"Worcester", "Berkshire", "Franklin", "Hampshire"}
+    assert len(body["rankings"]) == 4
+
+    # Personalized call with Peanut allergy excludes Peanut Pad Thai at Berkshire.
+    uid = "user-best-hall"
+    client.post(
+        "/api/users/profile",
+        json={
+            "user_id": uid,
+            "email": "besthall@umass.edu",
+            "diets": [],
+            "allergies": ["Peanuts"],
+            "goal": "Gain Muscle / Weight",
+            "dislikes": "",
+            "liked_cuisines": [],
+        },
+    )
+    pers = client.get(
+        "/api/food/best-hall",
+        params={"meal": "dinner"},
+        headers={"X-Authenticated-User-Id": uid},
+    )
+    assert pers.status_code == 200
+    pbody = pers.json()
+    assert pbody["personalized"] is True
+    berkshire = next(r for r in pbody["rankings"] if r["dining_hall"] == "Berkshire")
+    assert berkshire["matching_dishes"] == 0
+    assert pbody["winner"] == "Worcester"
+
+
+def test_semantic_search_and_similar_dishes(client):
+    # Semantic search falls back to SQL keyword matching on SQLite.
+    sem = client.get("/api/food/semantic", params={"q": "Chicken"})
+    assert sem.status_code == 200
+    sem_items = sem.json()
+    assert len(sem_items) >= 1
+    assert sem_items[0]["item"] == "Grilled Chicken Breast"
+    source_id = sem_items[0]["id"]
+
+    # Similar endpoint returns other dishes excluding the source item.
+    sim = client.get(f"/api/food/{source_id}/similar", params={"limit": 3})
+    assert sim.status_code == 200
+    sim_items = sim.json()
+    assert len(sim_items) >= 1
+    assert all(item["id"] != source_id for item in sim_items)
+
+    # Missing ID returns 404.
+    assert client.get("/api/food/999999/similar").status_code == 404
+
+
+def test_weekly_trend_and_streak(client):
+    uid = "user-weekly"
+    client.post(
+        "/api/users/profile",
+        json={
+            "user_id": uid,
+            "email": "weekly@umass.edu",
+            "diets": [],
+            "allergies": [],
+            "goal": "Maintain Weight",
+            "dislikes": "",
+            "liked_cuisines": [],
+        },
+    )
+    today = umass_today()
+    yesterday = today - timedelta(days=1)
+
+    for d, cal, pro in [(today, 500, 40), (today, 300, 25), (yesterday, 700, 50)]:
+        r = client.post(
+            f"/api/users/{uid}/log-food",
+            json={
+                "item_name": "Test Dish",
+                "meal_type": "Lunch",
+                "calories": cal,
+                "protein": pro,
+                "date": d.isoformat(),
+            },
+        )
+        assert r.status_code == 200
+
+    res = client.get(f"/api/users/{uid}/weekly-trend", params={"days": 7})
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["days"]) == 7
+    assert body["streak_days"] == 2
+    today_row = next(row for row in body["days"] if row["date"] == today.isoformat())
+    assert today_row["calories"] == 800.0
+    assert today_row["protein"] == 65.0
+    assert today_row["item_count"] == 2
 
 
 def test_food_stats_endpoint(client):

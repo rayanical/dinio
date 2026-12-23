@@ -94,3 +94,90 @@ export interface DailySummaryDTO {
     fat?: MacroSummaryDTO;
     history: DailyHistoryItemDTO[];
 }
+
+export interface BestHallPickDTO {
+    id: number;
+    item: string;
+    station?: string | null;
+    calories: number | null;
+    protein_g: number | null;
+    carbs_g?: number | null;
+    fat_g?: number | null;
+}
+
+export interface BestHallRankingDTO {
+    dining_hall: string;
+    score: number;
+    is_open: boolean;
+    status_label: string;
+    hours_label: string;
+    matching_dishes: number;
+    high_protein_count: number;
+    top_picks: BestHallPickDTO[];
+}
+
+export interface BestHallResponseDTO {
+    meal: string;
+    meal_filtered: boolean;
+    menu_date: string;
+    personalized: boolean;
+    winner: string | null;
+    reason: string;
+    rankings: BestHallRankingDTO[];
+}
+
+export interface WeeklyTrendDayDTO {
+    date: string;
+    label: string;
+    calories: number;
+    protein: number;
+    carbs: number;
+    fat: number;
+    item_count: number;
+}
+
+export interface WeeklyTrendResponseDTO {
+    status: string;
+    days: WeeklyTrendDayDTO[];
+    targets: {
+        calories: number;
+        protein: number;
+    };
+    streak_days: number;
+}
+
+export interface LogProposalItemDTO {
+    id: number;
+    item: string;
+    dining_hall: string;
+    station?: string | null;
+    servings: number;
+    unit_calories?: number;
+    unit_protein_g?: number;
+    unit_carbs_g?: number;
+    unit_fat_g?: number;
+    calories: number;
+    protein_g: number;
+    carbs_g: number;
+    fat_g: number;
+}
+
+export interface LogProposalDTO {
+    meal: string | null;
+    items: LogProposalItemDTO[];
+}
+
+export interface PlateDishInput {
+    id: number;
+    item: string;
+    dining_hall: string;
+    station?: string | null;
+    calories: number | null;
+    protein_g: number | null;
+    carbs_g?: number | null;
+    fat_g?: number | null;
+}
+
+export interface PlateItem extends PlateDishInput {
+    servings: number;
+}

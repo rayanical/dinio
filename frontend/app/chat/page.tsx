@@ -5,23 +5,34 @@ import { useRouter } from 'next/navigation';
 import ReactMarkdown from 'react-markdown';
 import {
     AlertCircle,
+    Award,
     Check,
     ChevronDown,
     ChevronUp,
     Clock,
     Loader2,
+    Minus,
     Plus,
     RotateCcw,
     Send,
     SlidersHorizontal,
     Square,
+    Utensils,
     X,
 } from 'lucide-react';
 import { useSession } from '@/lib/auth-client';
-import { backendApiUrl, getCurrentUmassMeal, getLocalDateString } from '@/lib/api';
+import {
+    backendApiUrl,
+    getCurrentUmassMeal,
+    getLocalDateString,
+    type BestHallResponseDTO,
+    type LogProposalDTO,
+    type LogProposalItemDTO,
+} from '@/lib/api';
 import { BRAND } from '@/lib/brand';
 import { AppShell } from '@/components/app-shell';
 import { PageLoader } from '@/components/page-loader';
+import { usePlate } from '@/components/plate-provider';
 
 type ChatDishCard = {
     id: number;
@@ -41,6 +52,8 @@ type ChatMessage = {
     role: 'user' | 'assistant';
     text: string;
     items?: ChatDishCard[];
+    logProposal?: LogProposalDTO;
+    followups?: string[];
 };
 
 const DINING_HALLS = ['Berkshire', 'Worcester', 'Hampshire', 'Franklin'] as const;
@@ -48,21 +61,184 @@ const MEALS = ['Breakfast', 'Lunch', 'Dinner', "Grab' n Go", 'Late Night'] as co
 const SUGGESTED_PROMPTS = [
     "What's high in protein at Worcester for dinner?",
     'Show me vegan options under 500 calories today',
-    'Best lunch picks at Berkshire right now',
+    'I just ate 2 servings of chicken at Worcester',
 ] as const;
 
 function makeWelcomeMessage(): ChatMessage {
     return {
         id: 'welcome',
         role: 'assistant',
-        text: `Hi! I'm ${BRAND.name}. Ask about today's UMass dining hall menus, protein picks, or meals that fit your goals.`,
+        text: `Hi! I'm ${BRAND.name}. Ask about today's UMass dining hall menus, protein picks, or tell me what you ate to log it.`,
     };
+}
+
+function LogProposalCard({
+    proposal,
+    userId,
+    defaultMeal,
+}: {
+    proposal: LogProposalDTO;
+    userId: string;
+    defaultMeal: string;
+}) {
+    const [items, setItems] = useState<LogProposalItemDTO[]>(proposal.items);
+    const [meal, setMeal] = useState<string>(proposal.meal || defaultMeal);
+    const [submitting, setSubmitting] = useState(false);
+    const [logged, setLogged] = useState(false);
+    const [errMsg, setErrMsg] = useState<string | null>(null);
+
+    const adjustServings = (idx: number, delta: number) => {
+        setItems((prev) =>
+            prev.map((it, i) => {
+                if (i !== idx) return it;
+                const nextServings = Math.max(0.5, Math.min(6, Number((it.servings + delta).toFixed(2))));
+                const unitCal = it.unit_calories ?? (it.servings > 0 ? it.calories / it.servings : it.calories);
+                const unitPro = it.unit_protein_g ?? (it.servings > 0 ? it.protein_g / it.servings : it.protein_g);
+                const unitCarbs = it.unit_carbs_g ?? (it.servings > 0 ? it.carbs_g / it.servings : it.carbs_g);
+                const unitFat = it.unit_fat_g ?? (it.servings > 0 ? it.fat_g / it.servings : it.fat_g);
+                return {
+                    ...it,
+                    servings: nextServings,
+                    calories: Number((unitCal * nextServings).toFixed(1)),
+                    protein_g: Number((unitPro * nextServings).toFixed(1)),
+                    carbs_g: Number((unitCarbs * nextServings).toFixed(1)),
+                    fat_g: Number((unitFat * nextServings).toFixed(1)),
+                };
+            }),
+        );
+    };
+
+    const totalCal = Math.round(items.reduce((s, i) => s + i.calories, 0));
+    const totalPro = Math.round(items.reduce((s, i) => s + i.protein_g, 0));
+
+    const handleConfirm = async () => {
+        setSubmitting(true);
+        setErrMsg(null);
+        try {
+            const today = getLocalDateString();
+            for (const item of items) {
+                const label = item.servings === 1 ? item.item : `${item.item} (${item.servings}x)`;
+                const res = await fetch(backendApiUrl(`users/${userId}/log-food`), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        item_name: label,
+                        meal_type: meal.toLowerCase(),
+                        calories: Math.round(item.calories),
+                        protein: Number(item.protein_g.toFixed(1)),
+                        carbs: Number(item.carbs_g.toFixed(1)),
+                        fat: Number(item.fat_g.toFixed(1)),
+                        date: today,
+                    }),
+                });
+                if (!res.ok) throw new Error(`Could not log ${item.item}`);
+            }
+            setLogged(true);
+            window.dispatchEvent(new CustomEvent('minuteeats:log-updated'));
+        } catch (err) {
+            setErrMsg(err instanceof Error ? err.message : 'Failed to log meal');
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    return (
+        <div className="max-w-full sm:max-w-xl rounded-2xl border border-stone-200 bg-white p-3.5 space-y-3 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wide text-[#881C1C]">
+                    Ready to Log
+                </span>
+                <select
+                    aria-label="Meal type for log proposal"
+                    value={meal}
+                    disabled={logged}
+                    onChange={(e) => setMeal(e.target.value)}
+                    className="h-8 px-2.5 rounded-lg border border-stone-300 bg-white text-xs font-medium text-stone-800 disabled:opacity-60"
+                >
+                    {MEALS.map((m) => (
+                        <option key={m} value={m}>
+                            {m}
+                        </option>
+                    ))}
+                </select>
+            </div>
+
+            <div className="space-y-2">
+                {items.map((item, idx) => (
+                    <div
+                        key={`${item.id}-${idx}`}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-stone-50 border border-stone-200/80 px-3 py-2"
+                    >
+                        <div className="min-w-0">
+                            <p className="text-xs font-semibold text-stone-900 truncate">{item.item}</p>
+                            <p className="text-[11px] text-stone-500 truncate tabular-nums">
+                                {item.dining_hall} · {Math.round(item.calories)} kcal · {Math.round(item.protein_g)}g pro
+                            </p>
+                        </div>
+                        {!logged && (
+                            <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={() => adjustServings(idx, -0.5)}
+                                    disabled={item.servings <= 0.5}
+                                    aria-label={`Decrease servings of ${item.item}`}
+                                    className="w-7 h-7 rounded-md border border-stone-200 bg-white text-stone-700 hover:bg-stone-100 inline-flex items-center justify-center disabled:opacity-40"
+                                >
+                                    <Minus className="w-3 h-3" />
+                                </button>
+                                <span className="w-8 text-center text-xs font-semibold tabular-nums text-stone-900">
+                                    {item.servings}x
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => adjustServings(idx, 0.5)}
+                                    aria-label={`Increase servings of ${item.item}`}
+                                    className="w-7 h-7 rounded-md border border-stone-200 bg-white text-stone-700 hover:bg-stone-100 inline-flex items-center justify-center"
+                                >
+                                    <Plus className="w-3 h-3" />
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                ))}
+            </div>
+
+            {errMsg && <p className="text-xs text-red-600">{errMsg}</p>}
+
+            <div className="flex items-center justify-between gap-3 pt-1">
+                <span className="text-xs font-medium text-stone-700 tabular-nums">
+                    Total: <strong className="text-stone-900">{totalCal} kcal</strong> ·{' '}
+                    <strong className="text-stone-900">{totalPro}g</strong> protein
+                </span>
+                <button
+                    type="button"
+                    onClick={handleConfirm}
+                    disabled={submitting || logged}
+                    className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                        logged
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-[#881C1C] hover:bg-[#6f1616] text-white'
+                    }`}
+                >
+                    {submitting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : logged ? (
+                        <Check className="w-3.5 h-3.5" />
+                    ) : (
+                        <Plus className="w-3.5 h-3.5" />
+                    )}
+                    {logged ? `Logged to ${meal}` : 'Confirm & Log'}
+                </button>
+            </div>
+        </div>
+    );
 }
 
 export default function ChatPage() {
     const router = useRouter();
     const { data: session, isPending } = useSession();
     const userId = session?.user?.id ?? null;
+    const { addItem: addToPlate, hasItem: isOnPlate } = usePlate();
 
     const inputRef = useRef<HTMLInputElement>(null);
     const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -79,6 +255,10 @@ export default function ChatPage() {
     const [selectedMeals, setSelectedMeals] = useState<string[]>([]);
     const [filtersOpen, setFiltersOpen] = useState(false);
 
+    const [bestHallOpen, setBestHallOpen] = useState(false);
+    const [bestHallData, setBestHallData] = useState<BestHallResponseDTO | null>(null);
+    const [bestHallLoading, setBestHallLoading] = useState(false);
+
     const [loggingDishId, setLoggingDishId] = useState<number | null>(null);
     const [loggedDishIds, setLoggedDishIds] = useState<Set<number>>(() => new Set());
 
@@ -90,7 +270,6 @@ export default function ChatPage() {
         }
     }, [isPending, userId, router]);
 
-    // Restore chat session per user so navigating to Dashboard or Meal Builder keeps context.
     useEffect(() => {
         if (!userId) return;
         let cancelled = false;
@@ -144,6 +323,24 @@ export default function ChatPage() {
         setSelectedMeals([]);
     };
 
+    const toggleBestHall = async () => {
+        if (bestHallOpen) {
+            setBestHallOpen(false);
+            return;
+        }
+        setBestHallOpen(true);
+        if (bestHallData) return;
+        setBestHallLoading(true);
+        try {
+            const res = await fetch(backendApiUrl('food/best-hall'));
+            if (res.ok) {
+                setBestHallData(await res.json());
+            }
+        } finally {
+            setBestHallLoading(false);
+        }
+    };
+
     const resetChat = () => {
         abortRef.current?.abort();
         setIsStreaming(false);
@@ -180,6 +377,7 @@ export default function ChatPage() {
                 next.add(dish.id);
                 return next;
             });
+            window.dispatchEvent(new CustomEvent('minuteeats:log-updated'));
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not log dish.');
         } finally {
@@ -263,6 +461,42 @@ export default function ChatPage() {
                 );
             };
 
+            const attachProposal = (proposal: LogProposalDTO) => {
+                setMessages((prev) =>
+                    prev.map((m) => (m.id === assistantId ? { ...m, logProposal: proposal } : m)),
+                );
+            };
+
+            const attachFollowups = (suggestions: string[]) => {
+                setMessages((prev) =>
+                    prev.map((m) => (m.id === assistantId ? { ...m, followups: suggestions } : m)),
+                );
+            };
+
+            const handleNdjsonLine = (line: string) => {
+                try {
+                    const evt = JSON.parse(line) as
+                        | { type: 'status'; text: string }
+                        | { type: 'items'; items: ChatDishCard[] }
+                        | { type: 'log_proposal'; proposal: LogProposalDTO }
+                        | { type: 'followups'; suggestions: string[] }
+                        | { type: 'delta'; text: string };
+                    if (evt.type === 'status') {
+                        setThinkingStatus(evt.text);
+                    } else if (evt.type === 'items' && Array.isArray(evt.items)) {
+                        attachItems(evt.items);
+                    } else if (evt.type === 'log_proposal' && evt.proposal) {
+                        attachProposal(evt.proposal);
+                    } else if (evt.type === 'followups' && Array.isArray(evt.suggestions)) {
+                        attachFollowups(evt.suggestions);
+                    } else if (evt.type === 'delta' && evt.text) {
+                        appendDelta(evt.text);
+                    }
+                } catch {
+                    appendDelta(line);
+                }
+            };
+
             while (true) {
                 const { value, done } = await reader.read();
                 if (done) break;
@@ -280,30 +514,14 @@ export default function ChatPage() {
                 for (const rawLine of lines) {
                     const line = rawLine.trim();
                     if (!line) continue;
-                    try {
-                        const evt = JSON.parse(line) as
-                            | { type: 'status'; text: string }
-                            | { type: 'items'; items: ChatDishCard[] }
-                            | { type: 'delta'; text: string };
-                        if (evt.type === 'status') {
-                            setThinkingStatus(evt.text);
-                        } else if (evt.type === 'items' && Array.isArray(evt.items)) {
-                            attachItems(evt.items);
-                        } else if (evt.type === 'delta' && evt.text) {
-                            appendDelta(evt.text);
-                        }
-                    } catch {
-                        // Fallback if an intermediate proxy emitted plain text.
-                        appendDelta(line);
-                    }
+                    handleNdjsonLine(line);
                 }
             }
 
             if (buffer.trim()) {
-                try {
-                    const evt = JSON.parse(buffer.trim()) as { type?: string; text?: string };
-                    if (evt.type === 'delta' && evt.text) appendDelta(evt.text);
-                } catch {
+                if (isNdjson) {
+                    handleNdjsonLine(buffer.trim());
+                } else {
                     appendDelta(buffer);
                 }
             }
@@ -332,11 +550,11 @@ export default function ChatPage() {
                 {/* Filter & quick controls bar */}
                 <div className="border-b border-stone-200 bg-white px-4 py-2.5 shrink-0">
                     <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-x-auto">
                             <button
                                 type="button"
                                 onClick={() => setFiltersOpen((prev) => !prev)}
-                                className="inline-flex items-center gap-1.5 text-sm font-medium text-stone-700 hover:text-stone-900 min-h-9"
+                                className="inline-flex items-center gap-1.5 text-sm font-medium text-stone-700 hover:text-stone-900 min-h-9 shrink-0"
                             >
                                 <SlidersHorizontal className="w-4 h-4 text-[#881C1C]" />
                                 <span>Filters</span>
@@ -355,14 +573,27 @@ export default function ChatPage() {
                             <button
                                 type="button"
                                 onClick={() => toggleMeal(currentMeal)}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors shrink-0 ${
                                     isCurrentMealSelected
                                         ? 'bg-[#881C1C] text-white border-[#881C1C]'
                                         : 'bg-stone-50 text-stone-700 border-stone-200 hover:border-[#881C1C]'
                                 }`}
                             >
                                 <Clock className="w-3 h-3" />
-                                Now: {currentMeal}
+                                {currentMeal}
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={toggleBestHall}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors shrink-0 ${
+                                    bestHallOpen
+                                        ? 'bg-stone-900 text-white border-stone-900'
+                                        : 'bg-stone-50 text-stone-700 border-stone-200 hover:border-[#881C1C]'
+                                }`}
+                            >
+                                <Award className="w-3 h-3" />
+                                Best Hall
                             </button>
                         </div>
 
@@ -390,6 +621,52 @@ export default function ChatPage() {
                             )}
                         </div>
                     </div>
+
+                    {bestHallOpen && (
+                        <div className="mt-2.5 pt-2.5 border-t border-stone-100">
+                            {bestHallLoading ? (
+                                <div className="flex items-center gap-2 text-xs text-stone-500 py-1">
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#881C1C]" />
+                                    Ranking dining halls for your profile...
+                                </div>
+                            ) : bestHallData?.winner ? (
+                                <div className="rounded-xl bg-stone-50 border border-stone-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                    <div className="min-w-0">
+                                        <p className="text-xs font-semibold text-stone-900">
+                                            Top pick right now:{' '}
+                                            <span className="text-[#881C1C]">{bestHallData.winner}</span>
+                                        </p>
+                                        <p className="text-xs text-stone-600 mt-0.5">{bestHallData.reason}</p>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (bestHallData.winner) {
+                                                    setSelectedHalls([bestHallData.winner]);
+                                                    setBestHallOpen(false);
+                                                    submitText(`Best dishes at ${bestHallData.winner} right now`);
+                                                }
+                                            }}
+                                            className="h-8 px-3 rounded-lg bg-[#881C1C] text-white text-xs font-medium hover:bg-[#6f1616]"
+                                        >
+                                            Ask about {bestHallData.winner}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setBestHallOpen(false)}
+                                            aria-label="Close best hall summary"
+                                            className="w-8 h-8 rounded-lg text-stone-500 hover:bg-stone-200/70 inline-flex items-center justify-center"
+                                        >
+                                            <X className="w-3.5 h-3.5" />
+                                        </button>
+                                    </div>
+                                </div>
+                            ) : (
+                                <p className="text-xs text-stone-500 py-1">Unable to rank halls right now.</p>
+                            )}
+                        </div>
+                    )}
 
                     {filtersOpen && (
                         <div className="mt-3 pt-3 border-t border-stone-100 space-y-2.5">
@@ -469,16 +746,26 @@ export default function ChatPage() {
                                     </div>
                                 </div>
 
-                                {/* Compact inline dish quick-log cards */}
+                                {/* Natural-language meal log confirmation card */}
+                                {m.role === 'assistant' && m.logProposal && m.logProposal.items.length > 0 && (
+                                    <LogProposalCard
+                                        proposal={m.logProposal}
+                                        userId={userId}
+                                        defaultMeal={selectedMeals[0] || currentMeal}
+                                    />
+                                )}
+
+                                {/* Compact inline dish quick-log & plate cards */}
                                 {m.role === 'assistant' && m.items && m.items.length > 0 && m.text && (
                                     <div className="flex gap-2 overflow-x-auto pb-1 max-w-full sm:max-w-2xl">
                                         {m.items.map((dish) => {
                                             const isLogged = loggedDishIds.has(dish.id);
                                             const isLogging = loggingDishId === dish.id;
+                                            const onPlate = isOnPlate(dish.id);
                                             return (
                                                 <div
                                                     key={dish.id}
-                                                    className="shrink-0 w-56 rounded-xl border border-stone-200 bg-white p-3 flex flex-col justify-between gap-2"
+                                                    className="shrink-0 w-60 rounded-xl border border-stone-200 bg-white p-3 flex flex-col justify-between gap-2"
                                                 >
                                                     <div className="min-w-0">
                                                         <p className="text-xs font-semibold text-stone-900 line-clamp-1">
@@ -489,34 +776,64 @@ export default function ChatPage() {
                                                             {dish.station ? ` · ${dish.station}` : ''}
                                                         </p>
                                                     </div>
-                                                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-stone-100">
-                                                        <span className="text-[11px] text-stone-700 tabular-nums">
+                                                    <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-stone-100">
+                                                        <span className="text-[11px] text-stone-700 tabular-nums truncate">
                                                             {dish.calories !== null ? Math.round(dish.calories) : '—'} kcal ·{' '}
-                                                            <strong>{dish.protein_g !== null ? Math.round(dish.protein_g) : 0}g</strong> pro
+                                                            <strong>{dish.protein_g !== null ? Math.round(dish.protein_g) : 0}g</strong>
                                                         </span>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleQuickLogDish(dish)}
-                                                            disabled={isLogging || isLogged}
-                                                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                                                                isLogged
-                                                                    ? 'bg-emerald-50 text-emerald-700'
-                                                                    : 'bg-stone-900 text-white hover:bg-[#881C1C]'
-                                                            }`}
-                                                        >
-                                                            {isLogging ? (
-                                                                <Loader2 className="w-3 h-3 animate-spin" />
-                                                            ) : isLogged ? (
-                                                                <Check className="w-3 h-3" />
-                                                            ) : (
-                                                                <Plus className="w-3 h-3" />
-                                                            )}
-                                                            {isLogged ? 'Logged' : 'Log'}
-                                                        </button>
+                                                        <div className="flex items-center gap-1 shrink-0">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => addToPlate(dish)}
+                                                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                                                                    onPlate
+                                                                        ? 'bg-red-50 text-[#881C1C] border-red-200'
+                                                                        : 'bg-white text-stone-700 border-stone-200 hover:border-[#881C1C]'
+                                                                }`}
+                                                            >
+                                                                <Utensils className="w-2.5 h-2.5" />
+                                                                {onPlate ? '+1' : 'Plate'}
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleQuickLogDish(dish)}
+                                                                disabled={isLogging || isLogged}
+                                                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                                                                    isLogged
+                                                                        ? 'bg-emerald-50 text-emerald-700'
+                                                                        : 'bg-stone-900 text-white hover:bg-[#881C1C]'
+                                                                }`}
+                                                            >
+                                                                {isLogging ? (
+                                                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                                                ) : isLogged ? (
+                                                                    <Check className="w-3 h-3" />
+                                                                ) : (
+                                                                    <Plus className="w-3 h-3" />
+                                                                )}
+                                                                {isLogged ? 'Logged' : 'Log'}
+                                                            </button>
+                                                        </div>
                                                     </div>
                                                 </div>
                                             );
                                         })}
+                                    </div>
+                                )}
+
+                                {/* Smart follow-up chips under the latest completed assistant answer */}
+                                {isLastAssistant && !isStreaming && m.followups && m.followups.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5 pt-1 max-w-full sm:max-w-2xl">
+                                        {m.followups.map((suggestion) => (
+                                            <button
+                                                key={suggestion}
+                                                type="button"
+                                                onClick={() => submitText(suggestion)}
+                                                className="text-left text-xs px-3 py-1.5 rounded-full bg-white border border-stone-200 text-stone-700 hover:border-[#881C1C] hover:text-[#881C1C] transition-colors"
+                                            >
+                                                {suggestion}
+                                            </button>
+                                        ))}
                                     </div>
                                 )}
                             </div>
@@ -569,7 +886,7 @@ export default function ChatPage() {
                             value={input}
                             onChange={(e) => setInput(e.target.value)}
                             readOnly={isStreaming}
-                            placeholder="Ask for meal plans, calories, or dining hall menus..."
+                            placeholder="Ask menus or say 'I just ate grilled chicken at Worcester'..."
                             className="flex-1 min-w-0 h-11 px-3.5 border border-stone-300 rounded-xl text-base sm:text-sm text-stone-900 bg-stone-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#881C1C]/30 focus:border-[#881C1C] disabled:opacity-50"
                         />
                         {isStreaming ? (

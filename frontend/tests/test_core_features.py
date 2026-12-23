@@ -119,11 +119,139 @@ class TestCoreFeatures:
 
         page.goto(f"{BASE_URL}/chat")
         user_query = "What is being served at Worcester?"
-        page.get_by_placeholder(re.compile("Ask for meal plans")).fill(user_query)
+        page.get_by_placeholder(re.compile("Ask menus")).fill(user_query)
         page.get_by_role("button", name=re.compile("Send")).click()
 
         expect(page.get_by_text(user_query)).to_be_visible()
         expect(page.get_by_text("This is a mocked AI response")).to_be_visible()
+
+    def test_chat_log_proposal_and_followups(self, page: Page):
+        mock_authenticated_session(page)
+        ndjson_lines = [
+            json.dumps(
+                {
+                    "type": "log_proposal",
+                    "proposal": {
+                        "meal": "Dinner",
+                        "items": [
+                            {
+                                "id": 55,
+                                "item": "Grilled Chicken Breast",
+                                "dining_hall": "Worcester",
+                                "servings": 2,
+                                "unit_calories": 280,
+                                "unit_protein_g": 42,
+                                "unit_carbs_g": 0,
+                                "unit_fat_g": 6,
+                                "calories": 560,
+                                "protein_g": 84,
+                                "carbs_g": 0,
+                                "fat_g": 12,
+                            }
+                        ],
+                    },
+                }
+            ),
+            json.dumps({"type": "delta", "text": "Matched Grilled Chicken Breast — tap Confirm & Log."}),
+            json.dumps({"type": "followups", "suggestions": ["Check Berkshire instead"]}),
+        ]
+        page.route(
+            "**/api/ai-chat",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/x-ndjson",
+                body="\n".join(ndjson_lines) + "\n",
+            ),
+        )
+        page.route(
+            "**/api/backend/users/*/log-food",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"status": "success", "id": 55}),
+            ),
+        )
+
+        page.goto(f"{BASE_URL}/chat")
+        page.get_by_placeholder(re.compile("Ask menus")).fill("I just ate 2 servings of grilled chicken at Worcester")
+        page.get_by_role("button", name=re.compile("Send")).click()
+
+        expect(page.get_by_text("Ready to Log")).to_be_visible()
+        expect(page.get_by_role("button", name="Check Berkshire instead")).to_be_visible()
+        page.get_by_role("button", name="Confirm & Log").click()
+        expect(page.get_by_text("Logged to Dinner")).to_be_visible()
+
+    def test_plate_tray_and_similar_dishes_on_search(self, page: Page):
+        mock_authenticated_session(page)
+        sample_dish = {
+            "id": 77,
+            "item": "Lemon Pepper Chicken Thigh",
+            "dining_hall": "Worcester",
+            "station": "Grill",
+            "calories": 320,
+            "protein_g": 36,
+            "carbs_g": 2,
+            "fat_g": 18,
+            "availability_today": ["dinner"],
+            "diet_types": ["Halal"],
+            "allergens": [],
+        }
+        similar_dish = {
+            "id": 78,
+            "item": "Herb Roasted Turkey Breast",
+            "dining_hall": "Berkshire",
+            "station": "Carvery",
+            "calories": 240,
+            "protein_g": 38,
+            "carbs_g": 1,
+            "fat_g": 8,
+            "availability_today": ["dinner"],
+            "diet_types": ["Gluten-Free"],
+            "allergens": [],
+        }
+        page.route(
+            "**/api/backend/food/options*",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"dining_halls": ["Worcester", "Berkshire"], "meals": ["Dinner"], "diets": ["Halal"]}),
+            ),
+        )
+        page.route(
+            "**/api/backend/food/search*",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps([sample_dish]),
+            ),
+        )
+        page.route(
+            "**/api/backend/food/77/similar*",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps([similar_dish]),
+            ),
+        )
+        page.route(
+            "**/api/backend/users/*/log-food",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({"status": "success", "id": 77}),
+            ),
+        )
+
+        page.goto(f"{BASE_URL}/search")
+        expect(page.get_by_text("Lemon Pepper Chicken Thigh")).to_be_visible()
+
+        page.get_by_role("button", name="Similar").click()
+        expect(page.get_by_text("Herb Roasted Turkey Breast")).to_be_visible()
+
+        page.get_by_role("button", name="Plate").first.click()
+        expect(page.get_by_text("My Plate (1)")).to_be_visible()
+        page.get_by_role("button", name="Log Plate").click()
+        expect(page.get_by_text("Logged 1 item", exact=False)).to_be_visible()
 
     def test_generate_meal_plan(self, page: Page):
         mock_authenticated_session(page)

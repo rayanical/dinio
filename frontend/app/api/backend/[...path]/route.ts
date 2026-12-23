@@ -48,6 +48,12 @@ async function handleProxy(
         if (path[0] === 'users' && path[1] && path[1] !== 'profile' && path[1] !== sessionUserId) {
             return NextResponse.json({ detail: 'Forbidden' }, { status: 403 });
         }
+    } else if (joinedPath === 'food/best-hall') {
+        // Optional personalization for Best Hall ranking without requiring login.
+        const session = await getServerSession(req.headers);
+        if (session?.user?.id) {
+            sessionUserId = session.user.id;
+        }
     }
 
     const headers = new Headers();

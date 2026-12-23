@@ -1,5 +1,5 @@
 import logging
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -330,3 +330,93 @@ def delete_food_entry(
     db.commit()
 
     return {"status": "success", "message": "Entry deleted"}
+
+
+@router.get("/{user_id}/weekly-trend")
+def get_weekly_trend(
+    user_id: str,
+    days: int = Query(default=7, ge=3, le=30),
+    end_date: Optional[date] = Query(default=None),
+    db: Session = Depends(get_db),
+    x_internal_secret: Optional[str] = Header(default=None),
+    x_authenticated_user_id: Optional[str] = Header(default=None),
+):
+    """Return daily nutrition totals for the past N days plus active logging streak."""
+    verify_internal_user(
+        expected_user_id=user_id,
+        x_internal_secret=x_internal_secret,
+        x_authenticated_user_id=x_authenticated_user_id,
+    )
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    anchor = end_date or umass_today()
+    start = anchor - timedelta(days=days - 1)
+
+    goal = db.query(Goal).filter(Goal.user_id == user_id).first()
+    if goal and goal.calories_target is not None and goal.protein_target is not None:
+        cal_target = goal.calories_target
+        protein_target = goal.protein_target
+    else:
+        cal_target, protein_target, _, _ = goal_to_targets(goal.goal if goal else None)
+
+    entries = (
+        db.query(DietHistory)
+        .filter(
+            DietHistory.user_id == user_id,
+            DietHistory.date >= start,
+            DietHistory.date <= anchor,
+        )
+        .all()
+    )
+
+    by_day = {}
+    for e in entries:
+        bucket = by_day.setdefault(
+            e.date,
+            {"calories": 0.0, "protein": 0.0, "carbs": 0.0, "fat": 0.0, "item_count": 0},
+        )
+        bucket["calories"] += e.calories or 0.0
+        bucket["protein"] += e.protein_g or 0.0
+        bucket["carbs"] += getattr(e, "carbs_g", 0) or 0.0
+        bucket["fat"] += getattr(e, "fat_g", 0) or 0.0
+        bucket["item_count"] += 1
+
+    series = []
+    for offset in range(days):
+        d = start + timedelta(days=offset)
+        b = by_day.get(d, {"calories": 0.0, "protein": 0.0, "carbs": 0.0, "fat": 0.0, "item_count": 0})
+        series.append(
+            {
+                "date": d.isoformat(),
+                "label": d.strftime("%a"),
+                "calories": round(b["calories"], 1),
+                "protein": round(b["protein"], 1),
+                "carbs": round(b["carbs"], 1),
+                "fat": round(b["fat"], 1),
+                "item_count": b["item_count"],
+            }
+        )
+
+    # Calculate active logging streak ending today (or yesterday if nothing logged yet today).
+    logged_dates = {
+        row[0]
+        for row in db.query(DietHistory.date)
+        .filter(DietHistory.user_id == user_id, DietHistory.date <= anchor)
+        .distinct()
+        .all()
+    }
+    streak = 0
+    cursor = anchor if anchor in logged_dates else anchor - timedelta(days=1)
+    while cursor in logged_dates:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    return {
+        "status": "success",
+        "days": series,
+        "targets": {"calories": cal_target, "protein": protein_target},
+        "streak_days": streak,
+    }
