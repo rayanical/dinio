@@ -1,12 +1,11 @@
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
-from app.core.config import UMASS_TIMEZONE
 from app.core.database import get_db
+from app.core.dining_schedule import DEFAULT_HALLS, current_umass_meal, hall_open_status
 from app.core.rag import _get_user_profile
 from app.core.retrieval import resolve_menu_date, search_menu_items
 from app.core.semantic_retrieval import semantic_search
@@ -15,51 +14,8 @@ from app.schemas import FoodItem
 
 router = APIRouter()
 
-DEFAULT_HALLS = ["Berkshire", "Franklin", "Hampshire", "Worcester"]
 DEFAULT_MEALS = ["Breakfast", "Lunch", "Dinner", "Late Night", "Brunch", "Grab' n Go"]
 DEFAULT_DIETS = ["Vegan", "Vegetarian", "Halal", "Kosher", "Gluten-Free", "Sustainable"]
-
-# Standard UMass Amherst Dining Commons hours in America/New_York (open_hour, close_hour)
-# 24 means midnight (00:00).
-HALL_HOURS: Dict[str, Dict[str, Any]] = {
-    "Worcester": {"open": 7, "close": 24, "late_night": True, "hours_label": "7 AM - 12 AM"},
-    "Berkshire": {"open": 11, "close": 24, "late_night": True, "hours_label": "11 AM - 12 AM"},
-    "Franklin": {"open": 7, "close": 21, "late_night": False, "hours_label": "7 AM - 9 PM"},
-    "Hampshire": {"open": 7, "close": 21, "late_night": False, "hours_label": "7 AM - 9 PM"},
-}
-
-
-def current_umass_meal(now: Optional[datetime] = None) -> str:
-    dt = now or datetime.now(UMASS_TIMEZONE)
-    hour = dt.hour
-    if 6 <= hour < 11:
-        return "Breakfast"
-    if 11 <= hour < 16:
-        return "Lunch"
-    if 16 <= hour < 21:
-        return "Dinner"
-    return "Late Night"
-
-
-def hall_open_status(hall: str, now: Optional[datetime] = None) -> Dict[str, Any]:
-    dt = now or datetime.now(UMASS_TIMEZONE)
-    hour = dt.hour
-    cfg = HALL_HOURS.get(hall, {"open": 7, "close": 21, "late_night": False, "hours_label": "7 AM - 9 PM"})
-    is_open = cfg["open"] <= hour < cfg["close"]
-    if is_open:
-        if hour >= 21 and cfg["late_night"]:
-            status_label = "Late Night open until 12 AM"
-        else:
-            close_txt = "12 AM" if cfg["close"] == 24 else f"{cfg['close'] - 12} PM"
-            status_label = f"Open until {close_txt}"
-    else:
-        open_txt = f"{cfg['open']} AM" if cfg["open"] < 12 else f"{cfg['open'] - 12 or 12} PM"
-        status_label = f"Opens at {open_txt}"
-    return {
-        "is_open": is_open,
-        "status_label": status_label,
-        "hours_label": cfg["hours_label"],
-    }
 
 
 @router.get("/search", response_model=List[FoodItem])

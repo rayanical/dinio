@@ -12,6 +12,7 @@ from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from app.core.config import umass_today
+from app.core.dining_schedule import describe_current_dining_context
 from app.core.openai_client import build_completion_params, get_openai_client
 from app.models import DiningHallMenu
 
@@ -108,8 +109,11 @@ def generate_sql(
     Raises:
         ValueError: If the generated SQL is invalid or unsafe.
     """
-    # Build the user message with dietary constraints if present
-    user_message = f"Generate SQL for: {user_query}"
+    # Build the user message with current UMass dining time + dietary constraints if present
+    user_message = (
+        f"Time Context: {describe_current_dining_context()}\n"
+        f"Generate SQL for: {user_query}"
+    )
     
     if user_profile:
         constraints = []

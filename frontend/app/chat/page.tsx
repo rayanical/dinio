@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import {
     AlertCircle,
     Award,
@@ -741,7 +742,26 @@ export default function ChatPage() {
                                             <span>{m.text}</span>
                                         ) : (
                                             <>
-                                                <ReactMarkdown>{m.text}</ReactMarkdown>
+                                                <ReactMarkdown
+                                                    remarkPlugins={[remarkGfm]}
+                                                    components={{
+                                                        p: ({ children }) => <p className="my-1.5 last:mb-0 first:mt-0">{children}</p>,
+                                                        ul: ({ children }) => <ul className="my-1.5 list-disc pl-4 space-y-1">{children}</ul>,
+                                                        ol: ({ children }) => <ol className="my-1.5 list-decimal pl-4 space-y-1">{children}</ol>,
+                                                        li: ({ children }) => <li className="leading-snug">{children}</li>,
+                                                        strong: ({ children }) => <strong className="font-semibold text-stone-900">{children}</strong>,
+                                                        table: ({ children }) => (
+                                                            <div className="my-2 overflow-x-auto rounded-lg border border-stone-200">
+                                                                <table className="w-full text-xs text-left border-collapse">{children}</table>
+                                                            </div>
+                                                        ),
+                                                        thead: ({ children }) => <thead className="bg-stone-50 text-stone-600">{children}</thead>,
+                                                        th: ({ children }) => <th className="px-2.5 py-1.5 font-semibold border-b border-stone-200 whitespace-nowrap">{children}</th>,
+                                                        td: ({ children }) => <td className="px-2.5 py-1.5 border-b border-stone-100">{children}</td>,
+                                                    }}
+                                                >
+                                                    {m.text}
+                                                </ReactMarkdown>
                                                 {isLastAssistant && isStreaming && (
                                                     <span className="inline-block w-1.5 h-4 ml-1 align-middle bg-[#881C1C] animate-pulse" />
                                                 )}

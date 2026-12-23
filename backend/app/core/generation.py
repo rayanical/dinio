@@ -7,6 +7,7 @@ interaction for generating natural language responses.
 
 from typing import Dict, Iterator, List, Optional
 from app.models import DiningHallMenu
+from app.core.dining_schedule import describe_current_dining_context
 from app.core.openai_client import build_completion_params, get_openai_client
 
 def format_food_item(item: DiningHallMenu) -> str:
@@ -51,6 +52,7 @@ def generate_answer(
     user_profile: Optional[Dict] = None,
     history_text: Optional[str] = None,
     daily_status: Optional[Dict] = None,
+    logged_summary: Optional[str] = None,
 ) -> Iterator[str]:
     """
     Generate a streaming answer from the LLM using retrieved items.
@@ -76,24 +78,43 @@ def generate_answer(
     
     context_items = "\n\n---\n\n".join([format_food_item(item) for item in food_items])
     
-    system_prompt = """You are MinuteEats, a helpful assistant for UMass Dining. 
-Answer the user's question using ONLY the provided menu data below. 
-Do not make up or invent any food items. 
+    system_prompt = """You are MinuteEats, a helpful, time-aware dining assistant for UMass Amherst students.
+Answer the user's question using ONLY the provided menu data and dining hall schedule below.
+Do not make up or invent any food items.
 If the answer isn't in the provided data, say so clearly.
-Be concise, friendly, and include specific details like dining hall, station, and nutritional information when relevant.
+Be concise, natural, and scannable on a phone screen.
+Formatting rules (IMPORTANT):
+- The app ALREADY renders interactive dish cards with full macros and +Plate / +Log buttons directly below your message. Do NOT dump long raw lists or Markdown tables.
+- NEVER output Markdown tables (no `| col | col |` syntax).
+- Lead with a crisp 1-sentence verdict/recommendation, then at most 3-4 short bullet points calling out the best picks with dining hall, station, and key macros (e.g., "- **Tofu Scramble** (Worcester · Breakfast Entrees) — 143 kcal, 14g protein").
+Understand casual student slang: "big back" / "big back vibes" means indulgent, hearty, rich, crispy, cheesy, or sweet comfort food (pastries, pancakes, waffles, burgers, fries, desserts, etc.) — match that craving instead of pushing lean diet food unless they asked for healthy options.
+Respect current UMass Amherst time and open/closed dining hall hours: when asked where to eat "rn" / "right now", recommend from currently OPEN halls and the current meal period (and note if a hall like Berkshire is still closed).
 NEVER guess allergen information - only use what is explicitly provided in the menu data."""
-    
-    user_context = f"""User Question: {query}
+
+    time_context = describe_current_dining_context()
+    logged_block = (
+        f"[Meal Log Matched]\n"
+        f"You already matched and showed a one-tap Confirm & Log card for: {logged_summary}.\n"
+        f"Briefly acknowledge that in one short sentence (telling them they can tap Confirm & Log below), "
+        f"then directly answer their question below.\n\n"
+        if logged_summary
+        else ""
+    )
+
+    user_context = f"""[Current UMass Dining Context]
+{time_context}
+
+{logged_block}User Question: {query}
 
 Menu Data (retrieved from today's dining halls):
 {context_items}
 
 Instructions:
 - Answer the question using ONLY the menu data provided above
-- Include specific details like dining hall name, station, and nutritional values
-- If the user asks for "best" options, prioritize items with higher protein or better nutritional profiles
+- Match the user's actual craving or vibe (e.g., indulgent/sweet "big back" picks vs high-protein/light picks)
+- When asked "best place/hall to eat rn", pick a clear winning OPEN dining hall for the current meal and call out 2-3 standout dishes with hall, station, and macros
 - Be concise and helpful
-- If the user has dietary constraints mentioned in their question, make sure to respect those
+- If the user has dietary constraints or allergies, respect them strictly
 - NEVER infer or guess allergen data - only repeat exactly what is provided"""
     
     if daily_status:

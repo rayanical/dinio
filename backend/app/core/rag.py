@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.models import DiningHallMenu, User, Goal, DietaryConstraint, DietHistory
 from app.core.config import umass_today
+from app.core.dining_schedule import current_umass_meal, is_right_now_query, open_dining_halls
 from app.core.openai_client import build_completion_params, get_openai_client
 from app.core.retrieval import retrieve_food_items, search_menu_items
 from app.core.generation import generate_answer
@@ -213,6 +214,27 @@ class ParsedMealLogItem(BaseModel):
 class ParsedMealLog(BaseModel):
     items: List[ParsedMealLogItem]
     meal: Optional[str] = None
+    followup_question: Optional[str] = None
+
+
+MULTI_INTENT_SPLIT_RE = re.compile(
+    r"(?:[.!?\n]+|\b(?:also|and\s+(?:what|where|which|can|could|show|find|give|recommend)|oh\s+and)\b)",
+    re.IGNORECASE,
+)
+
+
+def _extract_offline_followup(query: str) -> Optional[str]:
+    """Extract a second question/craving from a combined meal-log message when offline."""
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\boh\s+and\b|\balso\b", query, flags=re.IGNORECASE) if p.strip()]
+    if len(parts) <= 1:
+        return None
+    tail = " ".join(parts[1:]).strip()
+    if any(
+        kw in tail.lower()
+        for kw in ("?", "what", "where", "which", "best", "craving", "want", "recommend", "find", "show", "hungry", "eat")
+    ):
+        return tail
+    return None
 
 
 def _is_meal_log_request(query: str) -> bool:
@@ -225,21 +247,24 @@ def _parse_and_match_log_request(
     manual_filters: Optional[Dict],
     current_date: Optional[date],
 ) -> Optional[Dict[str, Any]]:
-    """Extract dishes and serving counts from natural-language meal logging and match to Neon menu."""
+    """Extract dishes, serving counts, and any secondary question from natural-language meal logging."""
     parsed_items: List[ParsedMealLogItem] = []
     detected_meal: Optional[str] = None
+    followup_question: Optional[str] = None
 
     try:
         resp = get_openai_client().chat.completions.parse(
-            **build_completion_params(max_tokens=250, temperature=0, reasoning_effort="none"),
+            **build_completion_params(max_tokens=300, temperature=0, reasoning_effort="none"),
             messages=[
                 {
                     "role": "system",
                     "content": (
-                        "Extract the food items the user says they ate from a UMass dining hall. "
-                        "Return concise dish search terms (e.g. 'lemon pepper chicken thigh', 'brown rice'), "
-                        "numeric servings (default 1.0, e.g. 'two' -> 2.0, 'half' -> 0.5), optional dining_hall "
-                        "(Berkshire, Worcester, Franklin, Hampshire), and optional meal (Breakfast, Lunch, Dinner, Late Night)."
+                        "The user may be logging food they ate AND optionally asking a second question or craving in the same message. "
+                        "1) Extract ONLY the food items the user already ate (concise dish search terms like 'grilled chicken', "
+                        "numeric servings defaulting to 1.0, optional dining_hall, and optional meal). "
+                        "2) If the user ALSO asks a question, recommendation, craving, or dining hall choice in the same message "
+                        "(e.g. 'oh and what's best dining hall to go to rn? im craving smth sweet big back vibes'), "
+                        "put that full second request into `followup_question`. If the message ONLY logs food, set `followup_question` to null."
                     ),
                 },
                 {"role": "user", "content": query},
@@ -250,12 +275,15 @@ def _parse_and_match_log_request(
         if parsed and parsed.items:
             parsed_items = parsed.items[:5]
             detected_meal = parsed.meal
+            followup_question = parsed.followup_question.strip() if parsed.followup_question else None
     except Exception:
         # Lightweight regex fallback when OpenAI isn't available (e.g., offline unit tests)
+        followup_question = _extract_offline_followup(query)
+        log_clause = query.split(".")[0] if followup_question else query
         cleaned = re.sub(
             r"^(i\s+(just\s+)?(ate|had)|log|please\s+log)\s+",
             "",
-            query.strip(),
+            log_clause.strip(),
             flags=re.IGNORECASE,
         )
         servings = 1.0
@@ -349,6 +377,7 @@ def _parse_and_match_log_request(
     return {
         "meal": meal_name,
         "items": matched_proposals,
+        "followup_question": followup_question,
     }
 
 
@@ -395,37 +424,55 @@ def rag_event_stream(
     user_profile = _get_user_profile(db, user_id)
     daily_status = _get_daily_status(db, user_id, current_date)
 
-    # Fast path for natural-language meal logging ("I just ate 2 servings of...")
+    # Handle natural-language meal logging (supports both pure logs AND multi-step log + question!)
+    effective_query = query
+    logged_summary: Optional[str] = None
+
     if _is_meal_log_request(query):
         yield json.dumps({"type": "status", "text": "Matching your meal against today's UMass menus..."}) + "\n"
         proposal = _parse_and_match_log_request(query, db, manual_filters, current_date)
         if proposal:
+            followup_q = proposal.pop("followup_question", None)
             yield json.dumps({"type": "log_proposal", "proposal": proposal}) + "\n"
             total_cal = round(sum(i["calories"] for i in proposal["items"]))
             total_pro = round(sum(i["protein_g"] for i in proposal["items"]))
             names = ", ".join(
                 f"{i['servings']:g}x {i['item']} ({i['dining_hall']})" for i in proposal["items"]
             )
-            summary_msg = (
-                f"I matched **{names}** — about **{total_cal} kcal** and **{total_pro}g protein** total. "
-                "Tap **Confirm & Log** below to add this to your daily log."
-            )
-            yield json.dumps({"type": "delta", "text": summary_msg}) + "\n"
-            yield json.dumps(
-                {
-                    "type": "followups",
-                    "suggestions": [
-                        "What should I eat next to hit my protein goal?",
-                        "Which dining hall is best for dinner tonight?",
-                    ],
-                }
-            ) + "\n"
-            return
+            logged_summary = f"{names} (~{total_cal} kcal, {total_pro}g protein)"
 
-    yield json.dumps({"type": "status", "text": _describe_search_scope(manual_filters, user_profile)}) + "\n"
+            if not followup_q:
+                summary_msg = (
+                    f"I matched **{names}** — about **{total_cal} kcal** and **{total_pro}g protein** total. "
+                    "Tap **Confirm & Log** below to add this to your daily log."
+                )
+                yield json.dumps({"type": "delta", "text": summary_msg}) + "\n"
+                yield json.dumps(
+                    {
+                        "type": "followups",
+                        "suggestions": [
+                            "What should I eat next to hit my protein goal?",
+                            "Which dining hall is best for me right now?",
+                        ],
+                    }
+                ) + "\n"
+                return
+
+            # Multi-step turn: continue into menu search + LLM streaming for the second part!
+            effective_query = followup_q
+
+    scope_desc = _describe_search_scope(manual_filters, user_profile)
+    if not (manual_filters or {}).get("meals") and is_right_now_query(effective_query):
+        now_meal = current_umass_meal()
+        open_halls = open_dining_halls()
+        if open_halls:
+            scope_desc = f"Checking {now_meal} at open halls ({', '.join(open_halls)})..."
+    if logged_summary:
+        scope_desc = f"Matched your meal — now {scope_desc[0].lower()}{scope_desc[1:]}"
+    yield json.dumps({"type": "status", "text": scope_desc}) + "\n"
 
     food_items = retrieve_food_items(
-        query,
+        effective_query,
         db,
         user_profile,
         limit=10,
@@ -444,9 +491,12 @@ def rag_event_stream(
             status_msg = f"Found {len(food_items)} matching dishes — drafting recommendation..."
         yield json.dumps({"type": "status", "text": status_msg}) + "\n"
 
-    for chunk in generate_answer(query, food_items, user_profile, history_text, daily_status=daily_status):
+    gen_kwargs: Dict[str, Any] = {"daily_status": daily_status}
+    if logged_summary:
+        gen_kwargs["logged_summary"] = logged_summary
+    for chunk in generate_answer(effective_query, food_items, user_profile, history_text, **gen_kwargs):
         yield json.dumps({"type": "delta", "text": chunk}) + "\n"
 
     yield json.dumps(
-        {"type": "followups", "suggestions": _build_followups(query, manual_filters, food_items)}
+        {"type": "followups", "suggestions": _build_followups(effective_query, manual_filters, food_items)}
     ) + "\n"

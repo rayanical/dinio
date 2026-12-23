@@ -322,6 +322,74 @@ def test_chat_natural_language_meal_log_proposal(client):
     assert any(e["type"] == "followups" for e in events)
 
 
+def test_chat_multi_step_log_and_question_in_one_turn(client):
+    import json
+    from datetime import datetime
+    from app.core.config import UMASS_TIMEZONE
+
+    captured = {}
+
+    def fake_generate(
+        query,
+        food_items,
+        user_profile=None,
+        history_text=None,
+        daily_status=None,
+        logged_summary=None,
+    ):
+        captured["query"] = query
+        captured["items"] = [i.item for i in food_items]
+        captured["logged_summary"] = logged_summary
+        yield "Logged your chicken — for breakfast right now, try Tofu Scramble at Worcester!"
+
+    morning_9am = datetime(2026, 12, 23, 9, 0, tzinfo=UMASS_TIMEZONE)
+    with patch("app.core.dining_schedule.current_umass_datetime", return_value=morning_9am), patch(
+        "app.core.rag.generate_answer", side_effect=fake_generate
+    ):
+        resp = client.post(
+            "/api/chat",
+            json={
+                "query": "I just ate Grilled Chicken Breast at Worcester. Oh and what's best place to eat rn i want big back food?",
+                "stream_events": True,
+            },
+        )
+    assert resp.status_code == 200
+    events = [json.loads(line) for line in resp.text.strip().splitlines() if line.strip()]
+    types = [e["type"] for e in events]
+    assert "log_proposal" in types
+    assert "items" in types
+    assert "delta" in types
+    assert "followups" in types
+    assert captured["logged_summary"] is not None
+    assert "Grilled Chicken Breast" in captured["logged_summary"]
+    # At 9 AM ET, Berkshire is closed and only breakfast items at open halls should be returned.
+    assert "Tofu Scramble" in captured["items"]
+    assert "Peanut Pad Thai" not in captured["items"]
+
+
+def test_right_now_breakfast_and_big_back_retrieval(client):
+    from datetime import datetime
+    from app.core.config import UMASS_TIMEZONE
+    from app.core.retrieval import retrieve_food_items
+
+    morning_9am = datetime(2026, 12, 23, 9, 0, tzinfo=UMASS_TIMEZONE)
+    session = db_module.SessionLocal()
+    try:
+        with patch("app.core.dining_schedule.current_umass_datetime", return_value=morning_9am):
+            items = retrieve_food_items(
+                query="what's best place to eat rn i want big back food",
+                db=session,
+                user_profile={"diets": [], "allergies": [], "goal": "Lose Weight"},
+                limit=10,
+            )
+        names = [i.item for i in items]
+        assert "Tofu Scramble" in names
+        # Berkshire dinner dish must not be recommended at 9 AM ET.
+        assert "Peanut Pad Thai" not in names
+    finally:
+        session.close()
+
+
 def test_best_hall_ranking_and_personalization(client):
     # Anonymous call returns all 4 halls ranked with a winner.
     resp = client.get("/api/food/best-hall", params={"meal": "dinner"})
