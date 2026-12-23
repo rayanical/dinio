@@ -91,11 +91,14 @@ AGENT_TOOLS: List[Dict[str, Any]] = [
                     },
                     "min_calories": {"type": "number"},
                     "max_calories": {"type": "number"},
-                    "min_protein": {"type": "number"},
+                    "min_protein": {
+                        "type": "number",
+                        "description": "Minimum protein per single serving. Leave omitted (and use sort_by='protein_desc') for general 'high protein' requests because UMass servings are small (often 10-18g each).",
+                    },
                     "sort_by": {
                         "type": "string",
                         "enum": ["relevance", "protein_desc", "calories_asc", "calories_desc"],
-                        "description": "Sort order. Use 'calories_desc' for indulgent/hearty cravings, 'protein_desc' for high protein, 'calories_asc' for lighter options.",
+                        "description": "Sort order. Use 'protein_desc' for high protein, 'calories_desc' for indulgent/hearty cravings, 'calories_asc' for lighter options.",
                     },
                     "limit": {"type": "integer", "minimum": 1, "maximum": 15},
                 },
@@ -471,14 +474,42 @@ def _execute_search_menu(
         items.sort(key=lambda i: -scores.get(i.id, 0.0))
 
     selected = items[:limit]
-    payload = {
+    relaxed_note: Optional[str] = None
+
+    # Never dead-end on an overly strict per-serving macro floor (e.g. min_protein=25 when UMass servings are 12-18g).
+    # Keep hard safety/scope constraints (allergies, diets, halls, meals) intact and relax only numeric macro bounds.
+    if not selected and (min_pro is not None or min_cal is not None or max_cal is not None):
+        relaxed_filters: Dict[str, Any] = {
+            "dining_halls": halls,
+            "meals": meals,
+            "diets": diets,
+            "allergies": allergies,
+        }
+        relaxed_sort = sql_sort or ("protein_desc" if min_pro is not None else None)
+        relaxed_items = search_menu_items(
+            db=db,
+            filters=relaxed_filters,
+            limit=limit,
+            sort_by=relaxed_sort,
+            current_date=resolved_date,
+        )
+        if relaxed_items:
+            selected = relaxed_items
+            relaxed_note = (
+                "No single serving met the strict macro threshold; showing top matching dishes sorted by "
+                f"{relaxed_sort or 'relevance'} (users can stack multiple servings)."
+            )
+
+    payload: Dict[str, Any] = {
         "count": len(selected),
         "menu_date": resolved_date.isoformat(),
         "applied_halls": halls or "all",
         "applied_meals": meals or "all",
         "items": [_serialize_item_for_llm(i) for i in selected],
     }
-    if not selected:
+    if relaxed_note:
+        payload["note"] = relaxed_note
+    elif not selected:
         payload["hint"] = "0 items matched these exact filters; try broadening meals, halls, or query terms."
     return selected, payload
 
@@ -837,7 +868,8 @@ def _build_system_prompt(
         "- ALWAYS ground menu recommendations in tool calls (never invent dishes or guess nutrition/allergens).",
         "- Call multiple tools in parallel whenever the user asks multiple things in one message (e.g., logging food + finding where to eat next + checking nutrition).",
         "- Chain multi-step tool calls across rounds when needed (e.g., search_menu -> find_similar_dishes, or propose_meal_log -> search_menu adjusted for remaining calories).",
-        "- When the user asks what's good 'rn' / 'right now' / 'best place to eat' without specifying another meal, set open_now_only=true and pass the current meal period (lowercase) to search_menu or call rank_best_hall.",
+        "- Time-of-day is a default, NEVER a block: when the user asks what's good 'rn' / 'right now' / 'best place to eat' without naming a meal or hall, default to open_now_only=true and the current meal period. If the user explicitly names a meal or hall (e.g., 'Worcester for dinner' or 'Berkshire' even at 9 AM), ALWAYS override the default and search what they asked for.",
+        "- Per-serving protein scaling: UMass Dining lists small single-serving macros (often 10-18g protein per serving). For 'high protein' requests, use sort_by='protein_desc' and leave min_protein unset (do NOT filter out dishes with min_protein >= 15); mention that students can grab 2 servings.",
         "- Understand casual student language and cravings naturally: e.g. 'big back', 'comfort food', 'sweet vibes', 'bulking', 'cutting', 'munchies'. For indulgent/sweet cravings, pass descriptive food keywords to search_menu with sort_by='calories_desc' and do NOT restrict calories/protein even if the user's goal is weight loss or muscle gain.",
         "- UMass Dining tags vegan food as 'Plant Based' — always pass diets=['Plant Based'] for vegan requests.",
         "- Never guess allergens; only report allergen data returned by tools.",

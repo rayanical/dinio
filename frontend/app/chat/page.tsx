@@ -241,7 +241,7 @@ export default function ChatPage() {
     const userId = session?.user?.id ?? null;
     const { addItem: addToPlate, hasItem: isOnPlate } = usePlate();
 
-    const inputRef = useRef<HTMLInputElement>(null);
+    const inputRef = useRef<HTMLTextAreaElement>(null);
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const abortRef = useRef<AbortController | null>(null);
     const msgCounterRef = useRef(0);
@@ -304,6 +304,13 @@ export default function ChatPage() {
             // Ignore storage quota errors.
         }
     }, [userId, messages]);
+
+    useEffect(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+    }, [input]);
 
     useEffect(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -903,15 +910,21 @@ export default function ChatPage() {
                     }}
                     className="p-3 sm:p-4 border-t border-stone-200 bg-white shrink-0"
                 >
-                    <div className="flex items-center gap-2">
-                        <input
+                    <div className="flex items-end gap-2">
+                        <textarea
                             ref={inputRef}
-                            type="text"
+                            rows={1}
                             value={input}
                             onChange={(e) => setInput(e.target.value)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !e.shiftKey) {
+                                    e.preventDefault();
+                                    submitText(input);
+                                }
+                            }}
                             readOnly={isStreaming}
                             placeholder="Ask menus or say 'I just ate grilled chicken at Worcester'..."
-                            className="flex-1 min-w-0 h-11 px-3.5 border border-stone-300 rounded-xl text-base sm:text-sm text-stone-900 bg-stone-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#881C1C]/30 focus:border-[#881C1C] disabled:opacity-50"
+                            className="flex-1 min-w-0 min-h-11 max-h-32 py-2.5 px-3.5 border border-stone-300 rounded-xl text-base sm:text-sm leading-snug text-stone-900 bg-stone-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#881C1C]/30 focus:border-[#881C1C] resize-none overflow-y-auto disabled:opacity-50"
                         />
                         {isStreaming ? (
                             <button

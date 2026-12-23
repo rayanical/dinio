@@ -404,7 +404,7 @@ export default function SearchPage() {
                     {similarLoading ? (
                         <div className="py-4 flex items-center gap-2 text-xs text-stone-500">
                             <Loader2 className="w-4 h-4 animate-spin text-[#881C1C]" />
-                            Finding closest dishes via menu embeddings...
+                            Finding similar dishes across campus...
                         </div>
                     ) : similarItems.length === 0 ? (
                         <p className="text-xs text-stone-500 py-2">No similar dishes found today.</p>

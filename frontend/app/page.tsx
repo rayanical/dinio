@@ -51,7 +51,7 @@ const FEATURES = [
         icon: MessageSquare,
         title: 'Menu Chat',
         description:
-            'Ask questions like "What is high in protein at Worcester for dinner?" and get grounded, streamed answers.',
+            'Ask where to eat right now, match cravings, or say what you ate to log it in one message.',
     },
     {
         icon: Heart,
@@ -64,8 +64,8 @@ const FEATURES = [
 const BENEFITS = [
     'Search Berkshire, Worcester, Franklin, and Hampshire menus in one place',
     'Filter out allergens and match dietary preferences without guessing',
-    'Hit daily calorie and protein goals without manual spreadsheet math',
-    'Menus refresh automatically every four hours from UMass Dining',
+    'Hit daily calorie and protein goals without manual math',
+    'Fresh daily menus across Breakfast, Lunch, Dinner, and Late Night',
 ] as const;
 
 export default function LandingPage() {
@@ -190,17 +190,17 @@ export default function LandingPage() {
                                 <div className="h-9 w-px bg-stone-200" />
                                 <div>
                                     <div className="text-2xl font-bold text-[#881C1C] tabular-nums">
-                                        {stats ? stats.total_items : 'Every 4h'}
+                                        {stats ? stats.total_items : '400+'}
                                     </div>
                                     <div className="text-xs font-medium uppercase tracking-wide text-stone-500">
-                                        {stats ? `Live Dishes (${stats.last_updated})` : 'Menu Refresh'}
+                                        {stats ? 'Dishes Today' : 'Daily Dishes'}
                                     </div>
                                 </div>
                                 <div className="h-9 w-px bg-stone-200 hidden sm:block" />
                                 <div className="hidden sm:block">
-                                    <div className="text-2xl font-bold text-[#881C1C] tabular-nums">Hybrid RAG</div>
+                                    <div className="text-2xl font-bold text-[#881C1C] tabular-nums">All Day</div>
                                     <div className="text-xs font-medium uppercase tracking-wide text-stone-500">
-                                        SQL + pgvector
+                                        Breakfast to Late Night
                                     </div>
                                 </div>
                             </div>
@@ -316,7 +316,7 @@ export default function LandingPage() {
                             Less scrolling menus, better meals
                         </h2>
                         <p className="text-base sm:text-lg text-red-100 max-w-2xl">
-                            Menus are scraped snapshots from UMass Dining—always check posted allergen labels in the dining hall for severe allergies.
+                            Always double-check posted allergen labels in the dining hall for severe food allergies.
                         </p>
                         <ul className="grid sm:grid-cols-2 gap-4 pt-2">
                             {BENEFITS.map((benefit) => (

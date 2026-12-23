@@ -427,6 +427,30 @@ def test_agent_multi_round_parallel_and_chained_tool_calls(client, monkeypatch):
     assert followups == ["Compare lunch options", "Check my daily log"]
 
 
+def test_agent_search_menu_relaxes_strict_min_protein_instead_of_blocking(client):
+    from app.core.agent import _execute_search_menu
+
+    session = db_module.SessionLocal()
+    try:
+        items, payload = _execute_search_menu(
+            args={
+                "dining_halls": ["Worcester"],
+                "meals": ["dinner"],
+                "min_protein": 60,
+                "sort_by": "protein_desc",
+            },
+            db=session,
+            user_profile=None,
+            manual_filters=None,
+            current_date=None,
+        )
+        assert len(items) == 1
+        assert items[0].item == "Grilled Chicken Breast"
+        assert "note" in payload
+    finally:
+        session.close()
+
+
 def test_best_hall_ranking_and_personalization(client):
     # Anonymous call returns all 4 halls ranked with a winner.
     resp = client.get("/api/food/best-hall", params={"meal": "dinner"})

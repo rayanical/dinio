@@ -5,52 +5,50 @@
 <h1 align="center">MinuteEats</h1>
 
 <p align="center">
-  A serverless dining assistant for UMass Amherst students. Search dining hall menus, ask questions in a streaming chat interface, build macro-targeted meal plates, and log daily intake.
+  A personal dining assistant for UMass Amherst students. Ask where to eat right now, search campus menus by dish or craving, build plates with live macros, and track daily nutrition across Berkshire, Worcester, Franklin, and Hampshire.
+</p>
+
+<p align="center">
+  <a href="https://minuteeats.vercel.app"><strong>Live App</strong></a>
 </p>
 
 > [!NOTE]
-> Menus are scraped snapshots from UMass Dining, not a live kitchen inventory. Dietary labels reflect published menu records and do not verify allergen safety for severe food allergies.
+> Menu records reflect published UMass Dining listings. Always verify posted allergen labels in the dining hall for severe food allergies.
 
-## Architecture
+## What you can do
 
-MinuteEats runs with zero fixed monthly hosting costs on free tiers across three managed services:
+- **Time-aware AI menu chat:** Ask what's best open right now, match cravings, compare halls, find similar dishes, or say what you ate—all in one multi-step message with one-tap **Confirm & Log** cards, interactive dish cards, and contextual follow-ups.
+- **Best Hall Right Now:** Live ranking across Worcester, Berkshire, Franklin, and Hampshire based on current Eastern dining hours (including Late Night), your dietary preferences, allergies, and nutrition goals.
+- **My Plate tray:** Add dishes from Chat, Search, Food Log, or Meal Builder, adjust serving sizes (`0.5x`–`4x`), preview combined calories/protein/carbs/fat, and log the entire plate in one tap.
+- **Keyword & Vibe menu search:** Browse all four dining halls without signing in, switch between exact keyword search and natural-language craving search, and find **Similar** dishes across campus.
+- **Nutrition dashboard & 7-day trend:** Track daily calories, protein, carbs, and fat against custom targets, view your 7-day intake chart with active logging streak, and generate balanced plates in the Meal Builder.
+- **Flexible sign-in:** Sign in with Google, email/password, or try the one-click Demo Account.
 
-| Layer | Technology | Hosting |
-| --- | --- | --- |
-| Frontend and Auth | Next.js 16, React 19, TypeScript, Tailwind CSS v4, Better Auth | Vercel |
-| API and RAG | Python 3.11, FastAPI, SQLAlchemy 2, `psycopg` v3, OpenAI | Vercel Python Functions |
-| Database and Vectors | PostgreSQL 16, `pgvector` | Neon Serverless Postgres |
-| Menu Ingestion | BeautifulSoup4, OpenAI `text-embedding-3-small` | GitHub Actions (every 4 hours) |
+## Stack
+
+| Layer | Technology |
+| --- | --- |
+| Frontend & Auth | Next.js 16, React 19, TypeScript, Tailwind CSS v4, Better Auth |
+| API & Chat Agent | Python 3.11, FastAPI, SQLAlchemy 2, OpenAI (`gpt-6-luna` tool-calling) |
+| Database & Search | PostgreSQL 18 with `pgvector` on Neon |
+| Menu Updates | Scheduled GitHub Actions workflow refreshing UMass Dining menus and embeddings |
 
 ```mermaid
 flowchart LR
-    Browser["Browser (Mobile / Desktop)"] --> Next["Next.js 16 on Vercel"]
+    Browser["Browser (Mobile / Desktop)"] --> Next["Next.js 16 (Vercel)"]
     Next --> Auth["Better Auth (/api/auth/*)"]
-    Next --> Proxy["Server Proxy (/api/backend/*, /api/ai-chat)"]
-    Auth --> Neon["Neon Postgres + pgvector (-pooler)"]
-    Proxy --> FastAPI["FastAPI on Vercel Functions"]
+    Next --> Proxy["Same-Origin Proxy (/api/backend/*, /api/ai-chat)"]
+    Auth --> Neon["Neon Postgres + pgvector"]
+    Proxy --> FastAPI["FastAPI Agent & API (Vercel Functions)"]
     FastAPI --> Neon
     FastAPI --> OpenAI["OpenAI API"]
-    GHA["GitHub Actions (Every 4h)"] --> Scraper["UMass Dining Scraper + Embeddings"]
+    GHA["Scheduled Workflow"] --> Scraper["UMass Dining Menu Sync"]
     Scraper --> Neon
 ```
 
-- **Same-origin server proxy:** Browser requests hit `/api/backend/*` and `/api/ai-chat`. Next.js validates the Better Auth session cookie, checks user ownership, and forwards requests to FastAPI with `X-Internal-Secret` and `X-Authenticated-User-Id`.
-- **Serverless connection safety:** FastAPI uses SQLAlchemy `NullPool` with `psycopg[binary]` against Neon's `-pooler` endpoint. Better Auth uses a small `pg.Pool` (`max: 3`).
-- **Deterministic structured routes:** Menu search (`/api/food/search`) and meal planning (`/api/meal-builder/suggest`) run direct SQL filters without OpenAI calls. Chat (`/api/chat`) routes across structured filters, text-to-SQL, and `pgvector` hybrid retrieval before streaming responses.
-- **Timezone-aware menus:** Menu dates use `America/New_York` and fall back to the latest scraped menu date when today's scrape has not run yet.
-
-## Features
-
-- **Streaming menu chat:** Filter by dining hall and meal period, then ask questions grounded in your saved profile and remaining daily calories and protein.
-- **Menu search:** Filter dishes across Berkshire, Worcester, Franklin, and Hampshire by meal, diet, and calorie range without signing in.
-- **Meal builder:** Generate high-protein, balanced, low-carb, and single-hall or light-volume meal plates from your remaining daily targets.
-- **Daily nutrition tracker:** Log dining hall dishes or custom foods, adjust calorie and protein targets, and view daily progress.
-- **Profile and onboarding:** Save dietary preferences, allergens to exclude, nutrition goals, liked cuisines, and dislikes.
-
 ## Local development
 
-Install Node.js 20+, Python 3.11, and a PostgreSQL database with `pgvector` (such as a free Neon branch).
+Prerequisites: Node.js 20+ (or Bun), Python 3.11, and a PostgreSQL database with `pgvector` (such as a free Neon branch).
 
 ```sh
 git clone https://github.com/rayanical/minuteeats.git
@@ -59,13 +57,13 @@ cd minuteeats
 
 ### 1. Apply the database schema
 
-Run [`backend/migrations/001_initial_schema.sql`](backend/migrations/001_initial_schema.sql) against your Neon direct connection string:
+Run [`backend/migrations/001_initial_schema.sql`](backend/migrations/001_initial_schema.sql) against your direct PostgreSQL URL:
 
 ```sh
 psql "$DIRECT_DATABASE_URL" -f backend/migrations/001_initial_schema.sql
 ```
 
-### 2. Start the FastAPI backend
+### 2. Start the backend
 
 ```sh
 cd backend
@@ -77,32 +75,32 @@ pip install -r requirements-dev.txt
 Create `backend/.env` from [`.env.example`](.env.example):
 
 ```dotenv
-DATABASE_URL=postgresql://USER:PASSWORD@ep-your-project-pooler.region.aws.neon.tech/neondb?sslmode=require
-DIRECT_DATABASE_URL=postgresql://USER:PASSWORD@ep-your-project.region.aws.neon.tech/neondb?sslmode=require
+DATABASE_URL=postgresql://USER:PASSWORD@HOST-pooler/neondb?sslmode=require
+DIRECT_DATABASE_URL=postgresql://USER:PASSWORD@HOST/neondb?sslmode=require
 OPENAI_API_KEY=sk-...
 INTERNAL_API_SECRET=local-dev-secret
 ```
 
-Scrape initial menus, backfill embeddings, and start the server:
+Seed menus and start FastAPI:
 
 ```sh
 python -m app.scripts.update_data
 uvicorn app.main:app --reload --port 8000
 ```
 
-### 3. Start the Next.js frontend
+### 3. Start the frontend
 
 In a second terminal:
 
 ```sh
 cd frontend
-npm ci
+bun install
 ```
 
 Create `frontend/.env.local`:
 
 ```dotenv
-DATABASE_URL=postgresql://USER:PASSWORD@ep-your-project-pooler.region.aws.neon.tech/neondb?sslmode=require
+DATABASE_URL=postgresql://USER:PASSWORD@HOST-pooler/neondb?sslmode=require
 BETTER_AUTH_URL=http://localhost:3000
 BETTER_AUTH_SECRET=replace-with-32-character-random-secret
 BACKEND_URL=http://127.0.0.1:8000
@@ -112,64 +110,50 @@ INTERNAL_API_SECRET=local-dev-secret
 Start the dev server:
 
 ```sh
-npm run dev
+bun run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The FastAPI OpenAPI docs run at [http://localhost:8000/docs](http://localhost:8000/docs).
+Open [http://localhost:3000](http://localhost:3000). FastAPI OpenAPI docs run at [http://localhost:8000/docs](http://localhost:8000/docs).
 
 ## Deployment
 
-> [!IMPORTANT]
-> Deploy two Vercel projects from this repository (both on the Hobby free tier): one with Root Directory set to `backend` and one with Root Directory set to `frontend`.
+Deploy two Vercel projects from this repository:
 
-1. **Neon:** Create a Neon project, run [`backend/migrations/001_initial_schema.sql`](backend/migrations/001_initial_schema.sql), and copy both the pooled (`DATABASE_URL`) and direct (`DIRECT_DATABASE_URL`) connection strings.
-2. **Backend (Vercel):** Import the repo with Root Directory `backend`. Vercel auto-detects [`backend/app/main.py`](backend/app/main.py) as a FastAPI function, and [`backend/vercel.json`](backend/vercel.json) sets a 300-second `maxDuration`. Set `DATABASE_URL`, `DIRECT_DATABASE_URL`, `OPENAI_API_KEY`, and `INTERNAL_API_SECRET`.
-3. **Frontend (Vercel):** Import the repo with Root Directory `frontend`. Set `DATABASE_URL`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `BACKEND_URL` (the deployed backend origin), and the same `INTERNAL_API_SECRET`. Optionally set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to enable Google sign-in alongside email and password.
-4. **GitHub Actions:** Add `DATABASE_URL`, `DIRECT_DATABASE_URL`, and `OPENAI_API_KEY` as repository secrets so [`.github/workflows/daily_scrape.yml`](.github/workflows/daily_scrape.yml) refreshes menus and embeddings every 4 hours.
-
-### Migrating existing Supabase data to Neon
-
-Run the idempotent migration script to copy users, goals, dietary constraints, food logs, personal menus, and `pgvector` embeddings from Supabase into Neon:
-
-```sh
-cd backend
-SUPABASE_DATABASE_URL="postgresql://..." \
-NEON_DATABASE_URL="postgresql://..." \
-python -m app.scripts.migrate_from_supabase
-```
+1. **Backend (`backend/`):** Vercel auto-detects [`backend/app/main.py`](backend/app/main.py) as a FastAPI function. Set `DATABASE_URL`, `DIRECT_DATABASE_URL`, `OPENAI_API_KEY`, and `INTERNAL_API_SECRET`.
+2. **Frontend (`frontend/`):** Set `DATABASE_URL`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `BACKEND_URL` (your deployed backend origin), and the matching `INTERNAL_API_SECRET`. Optionally add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for Google OAuth.
+3. **Menu refresh workflow:** Configure `DATABASE_URL`, `DIRECT_DATABASE_URL`, and `OPENAI_API_KEY` as GitHub Actions secrets for [`.github/workflows/daily_scrape.yml`](.github/workflows/daily_scrape.yml).
 
 ## Testing
 
-Run the isolated backend API regression suite (uses SQLite in-memory with no external credentials):
+Backend unit tests (isolated in-memory SQLite, no external credentials required):
 
 ```sh
 cd backend
 pytest -v app/test/test_api_unit.py
 ```
 
-Run frontend typechecking, linting, and production build:
+Frontend typecheck, lint, and production build:
 
 ```sh
 cd frontend
 npx tsc --noEmit && npm run lint && npm run build
 ```
 
-Run the Playwright browser and mobile layout suite against a running frontend server:
+Playwright end-to-end and mobile layout checks (against a running frontend on port 3000):
 
 ```sh
-backend/.venv/bin/pytest -v frontend/tests/test_core_features.py frontend/tests/test_frontend.py
+backend/.venv/bin/pytest -v --browser-channel=chrome frontend/tests/test_core_features.py frontend/tests/test_frontend.py
 ```
 
-## Project map
+## Project layout
 
 | Path | Purpose |
 | --- | --- |
 | [`frontend/app/`](frontend/app/) | Landing page, auth, onboarding, chat, dashboard, food log, meal builder, menu search, profile |
-| [`frontend/app/api/auth/`](frontend/app/api/auth/) | Better Auth route handler and provider capability endpoint |
-| [`frontend/app/api/backend/`](frontend/app/api/backend/) | Authenticated same-origin proxy to FastAPI |
-| [`frontend/app/api/ai-chat/`](frontend/app/api/ai-chat/) | Streaming chat proxy to FastAPI |
-| [`backend/app/main.py`](backend/app/main.py) | FastAPI application entrypoint (auto-detected by Vercel Functions) |
-| [`backend/app/api/routes/`](backend/app/api/routes/) | Chat, food search, meal builder, and user endpoints |
-| [`backend/migrations/`](backend/migrations/) | Idempotent Neon PostgreSQL + `pgvector` + Better Auth schema |
-| [`backend/app/scripts/`](backend/app/scripts/) | Scheduled menu scraper, embedding backfill, and Supabase-to-Neon migration |
-| [`.github/workflows/daily_scrape.yml`](.github/workflows/daily_scrape.yml) | 4-hour menu refresh and embedding workflow |
+| [`frontend/components/plate-provider.tsx`](frontend/components/plate-provider.tsx) | Shared My Plate tray state, header trigger, and popover drawer |
+| [`frontend/app/api/`](frontend/app/api/) | Better Auth handlers, demo login, and authenticated backend/chat proxies |
+| [`backend/app/core/agent.py`](backend/app/core/agent.py) | Multi-step parallel tool-calling chat agent |
+| [`backend/app/core/dining_schedule.py`](backend/app/core/dining_schedule.py) | UMass Eastern meal periods and dining hall hours |
+| [`backend/app/api/routes/`](backend/app/api/routes/) | Chat, menu search/semantic/similar/best-hall, meal builder, and user routes |
+| [`backend/migrations/`](backend/migrations/) | Idempotent PostgreSQL + `pgvector` + Better Auth schema |
+| [`backend/app/scripts/`](backend/app/scripts/) | UMass Dining menu sync and embedding backfill |

@@ -178,7 +178,7 @@ export default function MealBuilderPage() {
                 <header>
                     <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-stone-900">Meal Builder</h1>
                     <p className="text-sm text-stone-600 mt-0.5">
-                        Deterministic meal plates built around your remaining daily targets and allergies.
+                        Balanced meal plates tailored to your remaining daily targets and allergies.
                     </p>
                 </header>
 
