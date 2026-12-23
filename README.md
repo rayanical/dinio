@@ -5,155 +5,72 @@
 <h1 align="center">MinuteEats</h1>
 
 <p align="center">
-  A personal dining assistant for UMass Amherst students. Ask where to eat right now, search campus menus by dish or craving, build plates with live macros, and track daily nutrition across Berkshire, Worcester, Franklin, and Hampshire.
+  <strong>Smart dining companion for UMass Amherst.</strong><br />
+  Know which dining hall to walk into right now, chat through cravings or macro goals, build plates before you swipe in, and track your day across Berkshire, Worcester, Franklin, and Hampshire.
 </p>
 
 <p align="center">
-  <a href="https://minuteeats.vercel.app"><strong>Live App</strong></a>
+  <a href="https://minuteeats.vercel.app"><strong>Try MinuteEats Live</strong></a>
+  &nbsp;&middot;&nbsp;
+  One-click <strong>Demo Account</strong> available—no sign-up required
 </p>
 
+---
+
+## Why MinuteEats?
+
+UMass Amherst serves hundreds of rotating dishes every day across four dining commons, four meal periods, and dozens of stations. Figuring out what's actually open, what fits your allergies or macros, and where to eat right now shouldn't mean scrolling four separate menu pages.
+
+- **Ask anything in one message:** Tell MinuteEats *"I just had 2 servings of grilled chicken—what's the best dining hall open right now for something sweet?"* or *"ew I don't like tofu, what's lean and high protein at Worcester for dinner?"* It handles multi-step requests in a single turn: queueing a one-tap **Confirm & Log** card, suggesting a **Save Preference** update, and surfacing ranked dishes with **+ Plate** and **+ Log** cards right below.
+- **Best Hall Right Now:** Live ranking across Worcester, Berkshire, Franklin, and Hampshire factored against UMass Eastern dining hours (including Late Night), your allergies and diets, and protein-dense standout picks.
+- **Interactive My Plate Tray:** Add dishes from Chat, Menu Search, Food Log, or Meal Builder, adjust serving multipliers (`0.5x`–`4x`), watch combined calories, protein, carbs, and fat update live, and log the whole tray in one tap.
+- **Keyword & Vibe Menu Search:** Browse all four commons without signing in. Switch between exact keyword filters and natural-language craving search (*"spicy high-protein comfort food"*), or tap **Similar** on any dish to find the closest alternatives across campus.
+- **Nutrition Dashboard & Meal Builder:** Track daily calories, protein, carbs, and fat against custom targets, review your 7-day trend chart and logging streak, and generate macro-balanced plates from your remaining budget.
+
 > [!NOTE]
-> Menu records reflect published UMass Dining listings. Always verify posted allergen labels in the dining hall for severe food allergies.
+> Menu nutrition and allergen data reflect published UMass Dining records. Always check posted allergen labels in the dining hall for severe food allergies.
 
-## What you can do
+---
 
-- **Time-aware AI menu chat:** Ask what's best open right now, match cravings, compare halls, find similar dishes, or say what you ate—all in one multi-step message with one-tap **Confirm & Log** cards, interactive dish cards, and contextual follow-ups.
-- **Best Hall Right Now:** Live ranking across Worcester, Berkshire, Franklin, and Hampshire based on current Eastern dining hours (including Late Night), your dietary preferences, allergies, and nutrition goals.
-- **My Plate tray:** Add dishes from Chat, Search, Food Log, or Meal Builder, adjust serving sizes (`0.5x`–`4x`), preview combined calories/protein/carbs/fat, and log the entire plate in one tap.
-- **Keyword & Vibe menu search:** Browse all four dining halls without signing in, switch between exact keyword search and natural-language craving search, and find **Similar** dishes across campus.
-- **Nutrition dashboard & 7-day trend:** Track daily calories, protein, carbs, and fat against custom targets, view your 7-day intake chart with active logging streak, and generate balanced plates in the Meal Builder.
-- **Flexible sign-in:** Sign in with Google, email/password, or try the one-click Demo Account.
+## Engineering Highlights
 
-## Stack
+Built end-to-end as a production, zero-fixed-cost serverless web application designed for sub-second interaction feedback and reliable mobile UX.
 
-| Layer | Technology |
-| --- | --- |
-| Frontend & Auth | Next.js 16, React 19, TypeScript, Tailwind CSS v4, Better Auth |
-| API & Chat Agent | Python 3.11, FastAPI, SQLAlchemy 2, OpenAI (`gpt-6-luna` tool-calling) |
-| Database & Search | PostgreSQL 18 with `pgvector` on Neon |
-| Menu Updates | Scheduled GitHub Actions workflow refreshing UMass Dining menus and embeddings |
+### 1. Multi-Step Parallel Tool-Calling Agent & NDJSON Streaming
+Instead of brittle intent regexes or a single-pass RAG chain, the chat engine ([`backend/app/core/agent.py`](backend/app/core/agent.py)) runs a bounded multi-round OpenAI function-calling loop (`gpt-6-luna`, up to 6 rounds) with parallel tool execution per round:
+- **6 grounded tools:** `search_menu`, `rank_best_hall`, `propose_meal_log`, `find_similar_dishes`, `get_daily_nutrition`, and human-in-the-loop `propose_profile_update`.
+- **Structured NDJSON event stream:** Streams live tool-status updates (`status`), interactive dish cards (`items`), editable meal-log confirmation cards (`log_proposal`), preference confirmation cards (`profile_proposal`), token deltas (`delta`), and model-generated contextual follow-up chips (`followups`, stripped incrementally via a stateful chunk-boundary filter with zero extra LLM round trips).
+- **Safe human-in-the-loop mutations:** Chat never writes directly to user logs or profiles—every write surfaces an interactive confirmation card backed by ownership-verified API routes.
 
+### 2. Hybrid SQL + `pgvector` Retrieval & Protein-Density Ranking
+- **Filter-then-search vector retrieval:** Menu search combines deterministic SQL filtering (hard allergen safety exclusions with `NULL`-safe semantics, diet alias normalization, hall/meal scoping) with 1536-dimensional `pgvector` HNSW cosine similarity on Neon PostgreSQL 18.
+- **Zero-API-cost dish similarity:** Clicking **Similar** on any dish queries Postgres `<=>` cosine distance directly against stored dish embeddings—no runtime embedding API call required.
+- **Protein-density scoring:** Because dining hall servings are small and varied, [`backend/app/core/nutrition.py`](backend/app/core/nutrition.py) ranks high-protein picks by protein efficiency (`g protein per 100 kcal` weighted against trace garnishes) rather than raw grams, surfacing lean entrees (e.g., `16.2g / 100 kcal`) over calorie-heavy meals.
+- **Timezone & schedule awareness:** All meal periods, hall hours, and menu date rollovers run in `America/New_York` ([`backend/app/core/dining_schedule.py`](backend/app/core/dining_schedule.py)) with automatic fallback to the latest menu snapshot.
+
+### 3. Serverless Full-Stack Architecture & Auth Boundary
 ```mermaid
 flowchart LR
-    Browser["Browser (Mobile / Desktop)"] --> Next["Next.js 16 (Vercel)"]
-    Next --> Auth["Better Auth (/api/auth/*)"]
-    Next --> Proxy["Same-Origin Proxy (/api/backend/*, /api/ai-chat)"]
-    Auth --> Neon["Neon Postgres + pgvector"]
-    Proxy --> FastAPI["FastAPI Agent & API (Vercel Functions)"]
-    FastAPI --> Neon
-    FastAPI --> OpenAI["OpenAI API"]
-    GHA["Scheduled Workflow"] --> Scraper["UMass Dining Menu Sync"]
-    Scraper --> Neon
+    Client["Next.js 16 / React 19 UI (Mobile-First)"] --> Auth["Better Auth (Google OAuth, Email, Demo)"]
+    Client --> Proxy["Same-Origin Next.js Proxy (/api/backend/*, /api/ai-chat)"]
+    Auth --> Neon["Neon Serverless Postgres 18 + pgvector"]
+    Proxy -->|"Session Verified + Internal Secret"| API["FastAPI on Vercel Python Functions"]
+    API --> Neon
+    API --> OpenAI["OpenAI Tool-Calling + Embeddings"]
+    Cron["GitHub Actions Menu Sync"] --> Neon
 ```
+- **Zero-trust API boundary:** The browser never talks directly to FastAPI or exposes backend secrets. Next.js Route Handlers verify Better Auth session cookies, enforce per-user path and payload ownership, and forward `X-Internal-Secret` + `X-Authenticated-User-Id` headers.
+- **Serverless connection pooling:** FastAPI uses SQLAlchemy 2 with `NullPool` and `psycopg` v3 over Neon's PgBouncer pooler; Better Auth bounds its Node `pg.Pool` (`max: 3`) to avoid connection exhaustion during cold-start bursts.
+- **Automated quality gates:** Verified with isolated SQLite-backed FastAPI regression tests (17 unit tests covering multi-round tool loops, protein density, allergen `NULL` safety, and auth boundaries) plus a 12-test Playwright suite asserting end-to-end flows and `0px` horizontal overflow across every route at `375×812` mobile viewports.
 
-## Local development
+---
 
-Prerequisites: Node.js 20+ (or Bun), Python 3.11, and a PostgreSQL database with `pgvector` (such as a free Neon branch).
+## Tech Stack
 
-```sh
-git clone https://github.com/rayanical/minuteeats.git
-cd minuteeats
-```
-
-### 1. Apply the database schema
-
-Run [`backend/migrations/001_initial_schema.sql`](backend/migrations/001_initial_schema.sql) against your direct PostgreSQL URL:
-
-```sh
-psql "$DIRECT_DATABASE_URL" -f backend/migrations/001_initial_schema.sql
-```
-
-### 2. Start the backend
-
-```sh
-cd backend
-python3.11 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements-dev.txt
-```
-
-Create `backend/.env` from [`.env.example`](.env.example):
-
-```dotenv
-DATABASE_URL=postgresql://USER:PASSWORD@HOST-pooler/neondb?sslmode=require
-DIRECT_DATABASE_URL=postgresql://USER:PASSWORD@HOST/neondb?sslmode=require
-OPENAI_API_KEY=sk-...
-INTERNAL_API_SECRET=local-dev-secret
-```
-
-Seed menus and start FastAPI:
-
-```sh
-python -m app.scripts.update_data
-uvicorn app.main:app --reload --port 8000
-```
-
-### 3. Start the frontend
-
-In a second terminal:
-
-```sh
-cd frontend
-bun install
-```
-
-Create `frontend/.env.local`:
-
-```dotenv
-DATABASE_URL=postgresql://USER:PASSWORD@HOST-pooler/neondb?sslmode=require
-BETTER_AUTH_URL=http://localhost:3000
-BETTER_AUTH_SECRET=replace-with-32-character-random-secret
-BACKEND_URL=http://127.0.0.1:8000
-INTERNAL_API_SECRET=local-dev-secret
-```
-
-Start the dev server:
-
-```sh
-bun run dev
-```
-
-Open [http://localhost:3000](http://localhost:3000). FastAPI OpenAPI docs run at [http://localhost:8000/docs](http://localhost:8000/docs).
-
-## Deployment
-
-Deploy two Vercel projects from this repository:
-
-1. **Backend (`backend/`):** Vercel auto-detects [`backend/app/main.py`](backend/app/main.py) as a FastAPI function. Set `DATABASE_URL`, `DIRECT_DATABASE_URL`, `OPENAI_API_KEY`, and `INTERNAL_API_SECRET`.
-2. **Frontend (`frontend/`):** Set `DATABASE_URL`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `BACKEND_URL` (your deployed backend origin), and the matching `INTERNAL_API_SECRET`. Optionally add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for Google OAuth.
-3. **Menu refresh workflow:** Configure `DATABASE_URL`, `DIRECT_DATABASE_URL`, and `OPENAI_API_KEY` as GitHub Actions secrets for [`.github/workflows/daily_scrape.yml`](.github/workflows/daily_scrape.yml).
-
-## Testing
-
-Backend unit tests (isolated in-memory SQLite, no external credentials required):
-
-```sh
-cd backend
-pytest -v app/test/test_api_unit.py
-```
-
-Frontend typecheck, lint, and production build:
-
-```sh
-cd frontend
-npx tsc --noEmit && npm run lint && npm run build
-```
-
-Playwright end-to-end and mobile layout checks (against a running frontend on port 3000):
-
-```sh
-backend/.venv/bin/pytest -v --browser-channel=chrome frontend/tests/test_core_features.py frontend/tests/test_frontend.py
-```
-
-## Project layout
-
-| Path | Purpose |
+| Layer | Technologies |
 | --- | --- |
-| [`frontend/app/`](frontend/app/) | Landing page, auth, onboarding, chat, dashboard, food log, meal builder, menu search, profile |
-| [`frontend/components/plate-provider.tsx`](frontend/components/plate-provider.tsx) | Shared My Plate tray state, header trigger, and popover drawer |
-| [`frontend/app/api/`](frontend/app/api/) | Better Auth handlers, demo login, and authenticated backend/chat proxies |
-| [`backend/app/core/agent.py`](backend/app/core/agent.py) | Multi-step parallel tool-calling chat agent |
-| [`backend/app/core/dining_schedule.py`](backend/app/core/dining_schedule.py) | UMass Eastern meal periods and dining hall hours |
-| [`backend/app/api/routes/`](backend/app/api/routes/) | Chat, menu search/semantic/similar/best-hall, meal builder, and user routes |
-| [`backend/migrations/`](backend/migrations/) | Idempotent PostgreSQL + `pgvector` + Better Auth schema |
-| [`backend/app/scripts/`](backend/app/scripts/) | UMass Dining menu sync and embedding backfill |
+| **Frontend** | Next.js 16 (App Router, Turbopack), React 19, TypeScript, Tailwind CSS v4, `react-markdown` + `remark-gfm` |
+| **Auth** | Better Auth (Google OAuth 2.0, email/password, one-click demo sessions) |
+| **Backend & AI** | Python 3.11, FastAPI, SQLAlchemy 2, `psycopg` v3, OpenAI `gpt-6-luna` tool-calling, `text-embedding-3-small` |
+| **Data & Vectors** | Neon Serverless PostgreSQL 18, `pgvector` (HNSW cosine index) |
+| **Infrastructure & QA** | Vercel (Frontend + Python Serverless Functions), GitHub Actions, Pytest, Playwright |
