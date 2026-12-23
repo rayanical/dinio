@@ -1,10 +1,9 @@
 """
 UMass Amherst dining hall schedule and Eastern time helpers.
-Single source of truth shared by food routes, retrieval, query parsing, and LLM generation.
+Single source of truth for dining hall hours and current Eastern meal periods.
 """
 
 from datetime import datetime
-import re
 from typing import Any, Dict, List, Optional
 
 from app.core.config import UMASS_TIMEZONE
@@ -19,28 +18,6 @@ HALL_HOURS: Dict[str, Dict[str, Any]] = {
     "Franklin": {"open": 7, "close": 21, "late_night": False, "hours_label": "7 AM - 9 PM"},
     "Hampshire": {"open": 7, "close": 21, "late_night": False, "hours_label": "7 AM - 9 PM"},
 }
-
-EXPLICIT_MEAL_RE = re.compile(
-    r"\b(breakfast|brunch|lunch|dinner|late\s*night|grab\s*'?\s*n\s*go)\b",
-    re.IGNORECASE,
-)
-
-EXPLICIT_HALL_RE = re.compile(
-    r"\b(worcester|berkshire|franklin|hampshire)\b",
-    re.IGNORECASE,
-)
-
-RIGHT_NOW_RE = re.compile(
-    r"\b(rn|right\s+now|currently|open\s+now|at\s+the\s+moment|available\s+now|"
-    r"best\s+(place|dining\s+hall|hall|spot)\s+to\s+(eat|go)|where\s+should\s+i\s+(eat|go))\b",
-    re.IGNORECASE,
-)
-
-INDULGENT_CRAVING_RE = re.compile(
-    r"\b(big\s*back|cheat\s*meal|indulgent|comfort\s*food|junk\s*food|heavy|greasy|"
-    r"sweet\s*tooth|craving\s+s(?:mth|omething)\s+sweet|dessert|treat\s+myself)\b",
-    re.IGNORECASE,
-)
 
 
 def current_umass_datetime(now: Optional[datetime] = None) -> datetime:
@@ -74,7 +51,7 @@ def hall_open_status(hall: str, now: Optional[datetime] = None) -> Dict[str, Any
             close_txt = "12 AM" if cfg["close"] == 24 else f"{cfg['close'] - 12} PM"
             status_label = f"Open until {close_txt}"
     else:
-        open_txt = f"{cfg['open']} AM" if cfg["open"] < 12 else f"{cfg['open'] - 12 or 12} PM"
+        open_txt = f"{cfg['open']} AM" if cfg['open'] < 12 else f"{cfg['open'] - 12 or 12} PM"
         status_label = f"Opens at {open_txt}"
     return {
         "is_open": is_open,
@@ -106,19 +83,3 @@ def describe_current_dining_context(now: Optional[datetime] = None) -> str:
         f"Currently OPEN halls: {open_txt}. "
         f"Currently CLOSED halls: {closed_txt}."
     )
-
-
-def has_explicit_meal(query: str) -> bool:
-    return bool(EXPLICIT_MEAL_RE.search(query))
-
-
-def has_explicit_hall(query: str) -> bool:
-    return bool(EXPLICIT_HALL_RE.search(query))
-
-
-def is_right_now_query(query: str) -> bool:
-    return bool(RIGHT_NOW_RE.search(query))
-
-
-def is_indulgent_craving(query: str) -> bool:
-    return bool(INDULGENT_CRAVING_RE.search(query))

@@ -292,102 +292,139 @@ def test_chat_streaming_works_with_and_without_trailing_slash(client):
         types = [e["type"] for e in events]
         assert "status" in types
         assert "items" in types
-        assert "followups" in types
         assert "".join(e["text"] for e in events if e["type"] == "delta") == "Try Grilled Chicken Breast at Worcester."
-        followup_ev = next(e for e in events if e["type"] == "followups")
-        assert len(followup_ev["suggestions"]) >= 2
 
 
-def test_chat_natural_language_meal_log_proposal(client):
-    import json
+def test_followup_stream_filter_strips_marker_across_chunks():
+    from app.core.agent import _FollowupStreamFilter
 
-    resp = client.post(
-        "/api/chat",
-        json={
-            "query": "I just ate 2 servings of Grilled Chicken Breast at Worcester",
-            "stream_events": True,
-        },
-    )
-    assert resp.status_code == 200
-    events = [json.loads(line) for line in resp.text.strip().splitlines() if line.strip()]
-    proposal_ev = next((e for e in events if e["type"] == "log_proposal"), None)
-    assert proposal_ev is not None
-    items = proposal_ev["proposal"]["items"]
-    assert len(items) == 1
-    assert items[0]["item"] == "Grilled Chicken Breast"
-    assert items[0]["dining_hall"] == "Worcester"
-    assert items[0]["servings"] == 2.0
-    assert items[0]["calories"] == 560.0
-    assert items[0]["protein_g"] == 84.0
-    assert any(e["type"] == "followups" for e in events)
+    filt = _FollowupStreamFilter()
+    chunks = [
+        "Try **Waffles** at Worcester.\n\n",
+        "- Good breakfast pick\nFOLL",
+        "OWUPS: [\"Check Franklin\", \"Show high protein\"]",
+    ]
+    visible = "".join(filt.feed(c) for c in chunks)
+    tail, suggestions = filt.finish()
+    full_text = visible + tail
+    assert "FOLLOWUPS" not in full_text
+    assert full_text == "Try **Waffles** at Worcester.\n\n- Good breakfast pick"
+    assert suggestions == ["Check Franklin", "Show high protein"]
 
 
-def test_chat_multi_step_log_and_question_in_one_turn(client):
+def test_agent_multi_round_parallel_and_chained_tool_calls(client, monkeypatch):
+    """Prove 3-round parallel + chained tool calling: propose_meal_log + search_menu -> find_similar_dishes + rank_best_hall -> stream + followups."""
     import json
     from datetime import datetime
+    from types import SimpleNamespace
     from app.core.config import UMASS_TIMEZONE
 
-    captured = {}
-
-    def fake_generate(
-        query,
-        food_items,
-        user_profile=None,
-        history_text=None,
-        daily_status=None,
-        logged_summary=None,
-    ):
-        captured["query"] = query
-        captured["items"] = [i.item for i in food_items]
-        captured["logged_summary"] = logged_summary
-        yield "Logged your chicken — for breakfast right now, try Tofu Scramble at Worcester!"
-
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-fake")
     morning_9am = datetime(2026, 12, 23, 9, 0, tzinfo=UMASS_TIMEZONE)
+
+    def make_tool_chunk(idx, tc_id, name, args_str):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None,
+                        tool_calls=[
+                            SimpleNamespace(
+                                index=idx,
+                                id=tc_id,
+                                function=SimpleNamespace(name=name, arguments=args_str),
+                            )
+                        ],
+                    )
+                )
+            ]
+        )
+
+    def make_text_chunk(text_val):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content=text_val, tool_calls=None)
+                )
+            ]
+        )
+
+    recorded_rounds = []
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            round_num = len(recorded_rounds)
+            recorded_rounds.append(kwargs["messages"])
+
+            if round_num == 0:
+                # Round 1: parallel propose_meal_log + time-aware open-hall breakfast search
+                return iter([
+                    make_tool_chunk(
+                        0,
+                        "call_log",
+                        "propose_meal_log",
+                        json.dumps({"items": [{"dish_query": "Grilled Chicken Breast", "servings": 2, "dining_hall": "Worcester"}]}),
+                    ),
+                    make_tool_chunk(
+                        1,
+                        "call_search",
+                        "search_menu",
+                        json.dumps({"meals": ["breakfast"], "open_now_only": True}),
+                    ),
+                ])
+
+            if round_num == 1:
+                # Inspect Round 1 tool results to chain dish_id into Round 2!
+                tool_msgs = [m for m in kwargs["messages"] if m["role"] == "tool"]
+                search_res = json.loads(tool_msgs[1]["content"])
+                first_id = search_res["items"][0]["id"]
+                assert all(i["dining_hall"] != "Berkshire" for i in search_res["items"])
+                return iter([
+                    make_tool_chunk(0, "call_sim", "find_similar_dishes", json.dumps({"dish_id": first_id, "limit": 2})),
+                    make_tool_chunk(1, "call_rank", "rank_best_hall", json.dumps({"meal": "Breakfast"})),
+                ])
+
+            # Round 3: final streamed answer with model-generated followups
+            return iter([
+                make_text_chunk("Tap Confirm & Log for 2x Grilled Chicken Breast. "),
+                make_text_chunk("For breakfast rn, Worcester has Tofu Scramble.\n"),
+                make_text_chunk('FOLLOWUPS: ["Compare lunch options", "Check my daily log"]'),
+            ])
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+
     with patch("app.core.dining_schedule.current_umass_datetime", return_value=morning_9am), patch(
-        "app.core.rag.generate_answer", side_effect=fake_generate
+        "app.core.agent.get_openai_client", return_value=fake_client
     ):
         resp = client.post(
             "/api/chat",
             json={
-                "query": "I just ate Grilled Chicken Breast at Worcester. Oh and what's best place to eat rn i want big back food?",
+                "query": "I just ate 2x grilled chicken at Worcester, where should I eat rn and what's similar?",
                 "stream_events": True,
             },
         )
+
     assert resp.status_code == 200
+    assert len(recorded_rounds) == 3
+
     events = [json.loads(line) for line in resp.text.strip().splitlines() if line.strip()]
     types = [e["type"] for e in events]
     assert "log_proposal" in types
     assert "items" in types
     assert "delta" in types
     assert "followups" in types
-    assert captured["logged_summary"] is not None
-    assert "Grilled Chicken Breast" in captured["logged_summary"]
-    # At 9 AM ET, Berkshire is closed and only breakfast items at open halls should be returned.
-    assert "Tofu Scramble" in captured["items"]
-    assert "Peanut Pad Thai" not in captured["items"]
 
+    proposal = next(e["proposal"] for e in events if e["type"] == "log_proposal")
+    assert proposal["items"][0]["item"] == "Grilled Chicken Breast"
+    assert proposal["items"][0]["servings"] == 2.0
+    assert proposal["items"][0]["calories"] == 560.0
 
-def test_right_now_breakfast_and_big_back_retrieval(client):
-    from datetime import datetime
-    from app.core.config import UMASS_TIMEZONE
-    from app.core.retrieval import retrieve_food_items
+    full_reply = "".join(e["text"] for e in events if e["type"] == "delta")
+    assert "FOLLOWUPS" not in full_reply
+    assert "Tofu Scramble" in full_reply
 
-    morning_9am = datetime(2026, 12, 23, 9, 0, tzinfo=UMASS_TIMEZONE)
-    session = db_module.SessionLocal()
-    try:
-        with patch("app.core.dining_schedule.current_umass_datetime", return_value=morning_9am):
-            items = retrieve_food_items(
-                query="what's best place to eat rn i want big back food",
-                db=session,
-                user_profile={"diets": [], "allergies": [], "goal": "Lose Weight"},
-                limit=10,
-            )
-        names = [i.item for i in items]
-        assert "Tofu Scramble" in names
-        # Berkshire dinner dish must not be recommended at 9 AM ET.
-        assert "Peanut Pad Thai" not in names
-    finally:
-        session.close()
+    followups = next(e["suggestions"] for e in events if e["type"] == "followups")
+    assert followups == ["Compare lunch options", "Check my daily log"]
 
 
 def test_best_hall_ranking_and_personalization(client):

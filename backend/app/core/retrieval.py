@@ -6,14 +6,6 @@ from sqlalchemy import String, and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.config import umass_today
-from app.core.dining_schedule import (
-    current_umass_meal,
-    has_explicit_hall,
-    has_explicit_meal,
-    is_indulgent_craving,
-    is_right_now_query,
-    open_dining_halls,
-)
 from app.core.query_parser import SearchIntent, _legacy_parse_user_query, ai_parse_query
 from app.core.text_to_sql import text_to_sql_retrieve
 from app.models import DiningHallMenu, PGVECTOR_AVAILABLE
@@ -232,28 +224,6 @@ def retrieve_food_items(
     if structured_filters:
         intent_filters.update({k: v for k, v in structured_filters.items() if v})
 
-    # Time-aware auto-defaults when user asks about "rn" / "right now" / "best place to eat"
-    # without manually selecting or naming another meal/hall.
-    auto_applied_meal = False
-    if is_right_now_query(query):
-        if not intent_filters.get("meals") and not intent_filters.get("meal") and not has_explicit_meal(query):
-            now_meal = current_umass_meal().lower()
-            intent_filters["meals"] = [now_meal]
-            intent_filters["meal"] = now_meal
-            auto_applied_meal = True
-        if not intent_filters.get("dining_halls") and not intent_filters.get("dining_hall") and not has_explicit_hall(query):
-            open_halls = open_dining_halls()
-            if open_halls:
-                intent_filters["dining_halls"] = open_halls
-
-    # Do not let healthy profile goals fight an explicit indulgent ("big back" / sweet) craving.
-    if is_indulgent_craving(query):
-        intent_filters["max_calories"] = None
-        intent_filters["min_protein"] = None
-        if not intent_filters.get("sort_by"):
-            intent_filters["sort_by"] = "calories_desc"
-
-    # Only short-circuit to legacy SQL when there's an explicit item_name lookup or non-Postgres DB.
     if intent_filters.get("item_name"):
         return _legacy_retrieve(query, db, user_profile, limit, order_by, intent_filters, resolved_date)
 
@@ -292,14 +262,7 @@ def retrieve_food_items(
         except Exception as e:
             logger.error(f"Hybrid retrieval failed, falling back to legacy: {e}", exc_info=True)
 
-    results = _legacy_retrieve(query, db, user_profile, limit, order_by, intent_filters, resolved_date)
-    if not results and auto_applied_meal:
-        # Graceful fallback if current meal period has no rows (e.g., Late Night or off-hour scrape).
-        relaxed = dict(intent_filters)
-        relaxed["meals"] = []
-        relaxed["meal"] = None
-        results = _legacy_retrieve(query, db, user_profile, limit, order_by, relaxed, resolved_date)
-    return results
+    return _legacy_retrieve(query, db, user_profile, limit, order_by, intent_filters, resolved_date)
 
 
 def _legacy_retrieve(

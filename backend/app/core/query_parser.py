@@ -6,15 +6,7 @@ from typing import Dict, List, Optional, Literal
 
 from pydantic import BaseModel
 
-from app.core.dining_schedule import (
-    current_umass_meal,
-    describe_current_dining_context,
-    has_explicit_hall,
-    has_explicit_meal,
-    is_indulgent_craving,
-    is_right_now_query,
-    open_dining_halls,
-)
+from app.core.dining_schedule import describe_current_dining_context
 from app.core.openai_client import build_completion_params, get_openai_client
 
 logger = logging.getLogger(__name__)
@@ -118,13 +110,12 @@ def _legacy_parse_user_query(query: str, user_profile: Optional[Dict] = None) ->
         if user_profile.get("allergies"):
             filters["allergies"] = user_profile["allergies"]
 
-        if not is_indulgent_craving(query):
-            if user_profile.get("goal") == "Gain Muscle / Weight":
-                if filters["min_protein"] is None:
-                    filters["min_protein"] = 20
-            elif user_profile.get("goal") == "Lose Weight":
-                if filters["max_calories"] is None:
-                    filters["max_calories"] = 500
+        if user_profile.get("goal") == "Gain Muscle / Weight":
+            if filters["min_protein"] is None:
+                filters["min_protein"] = 20
+        elif user_profile.get("goal") == "Lose Weight":
+            if filters["max_calories"] is None:
+                filters["max_calories"] = 500
 
     return filters
 
@@ -247,21 +238,14 @@ def ai_parse_query(query: str, user_profile: Optional[Dict] = None) -> SearchInt
 
         fallback_halls = [dining_hall] if dining_hall else None
         fallback_meals = [meal] if meal else None
-        if not fallback_meals and not has_explicit_meal(query) and is_right_now_query(query):
-            fallback_meals = [current_umass_meal().lower()]
-        if not fallback_halls and not has_explicit_hall(query) and is_right_now_query(query):
-            open_halls = open_dining_halls()
-            if open_halls:
-                fallback_halls = open_halls
 
-        indulgent = is_indulgent_craving(query)
         nutritional_constraints = {
             k: v
             for k, v in {
-                "min_protein": None if indulgent else legacy_filters.get("min_protein"),
+                "min_protein": legacy_filters.get("min_protein"),
                 "max_protein": legacy_filters.get("max_protein"),
                 "min_calories": legacy_filters.get("min_calories"),
-                "max_calories": None if indulgent else legacy_filters.get("max_calories"),
+                "max_calories": legacy_filters.get("max_calories"),
             }.items()
             if v is not None
         }
@@ -272,7 +256,7 @@ def ai_parse_query(query: str, user_profile: Optional[Dict] = None) -> SearchInt
             dietary_restrictions=diets if diets else None,
             allergens_to_exclude=allergies if allergies else None,
             nutritional_constraints=nutritional_constraints if nutritional_constraints else None,
-            sort_by="calories_desc" if indulgent else None,
+            sort_by=None,
         )
         return SearchIntent(
             intent_type="hybrid",
