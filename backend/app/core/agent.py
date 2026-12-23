@@ -1059,7 +1059,11 @@ def run_chat_agent(
             }
 
         if new_cards_found:
-            card_list = list(collected_cards.values())[:6]
+            all_cards = list(collected_cards.values())
+            substantial = [c for c in all_cards if (c.calories or 0) >= 40]
+            ranked_cards = (substantial if len(substantial) >= 3 else all_cards)
+            # Prefer the most recently retrieved relevant dishes so multi-round refinements surface first.
+            card_list = list(reversed(ranked_cards))[:6]
             ids_now = [c.id for c in card_list]
             if ids_now != emitted_card_ids:
                 emitted_card_ids = ids_now
