@@ -109,9 +109,17 @@ export default function MealBuilderPage() {
     );
 
     useEffect(() => {
-        if (userId) {
-            loadGapAndPlans(userId, selectedDate, selectedHall);
-        }
+        if (!userId) return;
+        let cancelled = false;
+        const timer = window.setTimeout(() => {
+            if (!cancelled) {
+                void loadGapAndPlans(userId, selectedDate, selectedHall);
+            }
+        }, 0);
+        return () => {
+            cancelled = true;
+            window.clearTimeout(timer);
+        };
     }, [userId, selectedDate, selectedHall, loadGapAndPlans]);
 
     if (isPending || !userId) {

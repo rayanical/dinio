@@ -108,8 +108,18 @@ export default function ProfilePage() {
     }, [userId, router]);
 
     useEffect(() => {
-        loadProfile();
-    }, [loadProfile]);
+        if (!userId) return;
+        let cancelled = false;
+        const timer = window.setTimeout(() => {
+            if (!cancelled) {
+                void loadProfile();
+            }
+        }, 0);
+        return () => {
+            cancelled = true;
+            window.clearTimeout(timer);
+        };
+    }, [userId, loadProfile]);
 
     if (isPending || !userId || loading) {
         return <PageLoader label="Loading your profile..." />;

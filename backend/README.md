@@ -26,7 +26,7 @@ uvicorn app.main:app --reload --port 8000
 
 ## Serverless deployment
 
-[`backend/vercel.json`](vercel.json) maps all routes to [`backend/api/index.py`](api/index.py) with `maxDuration: 300`. SQLAlchemy uses `NullPool` so short-lived invocations rely on Neon's PgBouncer `-pooler` endpoint instead of local connection pools.
+Vercel auto-detects [`app/main.py`](app/main.py) as a FastAPI serverless function, and [`vercel.json`](vercel.json) configures `maxDuration: 300`. SQLAlchemy uses `NullPool` so short-lived invocations rely on Neon's PgBouncer `-pooler` endpoint instead of local connection pools.
 
 ## Tests
 

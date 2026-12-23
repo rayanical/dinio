@@ -123,7 +123,7 @@ Open [http://localhost:3000](http://localhost:3000). The FastAPI OpenAPI docs ru
 > Deploy two Vercel projects from this repository (both on the Hobby free tier): one with Root Directory set to `backend` and one with Root Directory set to `frontend`.
 
 1. **Neon:** Create a Neon project, run [`backend/migrations/001_initial_schema.sql`](backend/migrations/001_initial_schema.sql), and copy both the pooled (`DATABASE_URL`) and direct (`DIRECT_DATABASE_URL`) connection strings.
-2. **Backend (Vercel):** Import the repo with Root Directory `backend`. [`backend/vercel.json`](backend/vercel.json) routes all paths to [`backend/api/index.py`](backend/api/index.py) with a 300-second `maxDuration`. Set `DATABASE_URL`, `DIRECT_DATABASE_URL`, `OPENAI_API_KEY`, and `INTERNAL_API_SECRET`.
+2. **Backend (Vercel):** Import the repo with Root Directory `backend`. Vercel auto-detects [`backend/app/main.py`](backend/app/main.py) as a FastAPI function, and [`backend/vercel.json`](backend/vercel.json) sets a 300-second `maxDuration`. Set `DATABASE_URL`, `DIRECT_DATABASE_URL`, `OPENAI_API_KEY`, and `INTERNAL_API_SECRET`.
 3. **Frontend (Vercel):** Import the repo with Root Directory `frontend`. Set `DATABASE_URL`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET`, `BACKEND_URL` (the deployed backend origin), and the same `INTERNAL_API_SECRET`. Optionally set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to enable Google sign-in alongside email and password.
 4. **GitHub Actions:** Add `DATABASE_URL`, `DIRECT_DATABASE_URL`, and `OPENAI_API_KEY` as repository secrets so [`.github/workflows/daily_scrape.yml`](.github/workflows/daily_scrape.yml) refreshes menus and embeddings every 4 hours.
 
@@ -168,7 +168,7 @@ backend/.venv/bin/pytest -v frontend/tests/test_core_features.py frontend/tests/
 | [`frontend/app/api/auth/`](frontend/app/api/auth/) | Better Auth route handler and provider capability endpoint |
 | [`frontend/app/api/backend/`](frontend/app/api/backend/) | Authenticated same-origin proxy to FastAPI |
 | [`frontend/app/api/ai-chat/`](frontend/app/api/ai-chat/) | Streaming chat proxy to FastAPI |
-| [`backend/api/index.py`](backend/api/index.py) | Vercel Python serverless entrypoint |
+| [`backend/app/main.py`](backend/app/main.py) | FastAPI application entrypoint (auto-detected by Vercel Functions) |
 | [`backend/app/api/routes/`](backend/app/api/routes/) | Chat, food search, meal builder, and user endpoints |
 | [`backend/migrations/`](backend/migrations/) | Idempotent Neon PostgreSQL + `pgvector` + Better Auth schema |
 | [`backend/app/scripts/`](backend/app/scripts/) | Scheduled menu scraper, embedding backfill, and Supabase-to-Neon migration |

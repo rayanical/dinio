@@ -68,14 +68,36 @@ export default function SearchPage() {
     );
 
     useEffect(() => {
+        let cancelled = false;
         fetch(backendApiUrl('food/options'))
             .then((r) => (r.ok ? r.json() : null))
             .then((data) => {
-                if (data) setOptions(data);
+                if (!cancelled && data) setOptions(data);
             })
             .catch(() => {});
-        runSearch({ q: '', hall: '', meal: '', diet: '', min: '', max: '' });
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+        fetch(backendApiUrl('food/search?limit=60'))
+            .then(async (r) => {
+                if (!r.ok) throw new Error(`Could not load menus (${r.status})`);
+                return r.json();
+            })
+            .then((data) => {
+                if (!cancelled) {
+                    setResults(Array.isArray(data) ? data : []);
+                    setError(null);
+                }
+            })
+            .catch((err) => {
+                if (!cancelled) {
+                    setError(err instanceof Error ? err.message : 'Menu search failed');
+                    setResults([]);
+                }
+            })
+            .finally(() => {
+                if (!cancelled) setLoading(false);
+            });
+        return () => {
+            cancelled = true;
+        };
     }, []);
 
     const content = (

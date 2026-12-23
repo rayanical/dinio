@@ -90,14 +90,23 @@ export default function FoodLogPage() {
 
     useEffect(() => {
         if (!userId) return;
+        let cancelled = false;
         fetch(backendApiUrl('food/options'))
             .then((r) => (r.ok ? r.json() : null))
             .then((data) => {
-                if (data) setFilterOptions(data);
+                if (!cancelled && data) setFilterOptions(data);
             })
             .catch(() => {});
-        fetchDailyLog(userId, logDate);
-    }, [userId, logDate, fetchDailyLog]);
+        fetch(backendApiUrl(`users/${userId}/log?date_str=${logDate}`))
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+                if (!cancelled && data) setDailyLog(data);
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [userId, logDate]);
 
     if (isPending || !userId) {
         return <PageLoader label="Loading food log..." />;

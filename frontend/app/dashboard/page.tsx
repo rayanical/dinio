@@ -204,8 +204,39 @@ export default function DashboardPage() {
     }, [selectedDate, userId, router]);
 
     useEffect(() => {
-        fetchSummary();
-    }, [fetchSummary]);
+        if (!userId) return;
+        let cancelled = false;
+        const load = async () => {
+            try {
+                const res = await fetch(backendApiUrl(`users/${userId}/daily-summary?date=${selectedDate}`));
+                if (cancelled) return;
+                if (res.status === 404) {
+                    router.replace('/onboarding');
+                    return;
+                }
+                if (!res.ok) {
+                    throw new Error(`Failed to load summary (${res.status})`);
+                }
+                const json: DailySummaryDTO = await res.json();
+                if (cancelled) return;
+                setSummary(json);
+                setError(null);
+                setCustomCalories(json.calories.target);
+                setCustomProtein(json.protein.target);
+            } catch (err) {
+                if (!cancelled) {
+                    setError(err instanceof Error ? err.message : 'Failed to load summary');
+                    setSummary(null);
+                }
+            } finally {
+                if (!cancelled) setLoading(false);
+            }
+        };
+        void load();
+        return () => {
+            cancelled = true;
+        };
+    }, [selectedDate, userId, router]);
 
     if (isPending || !userId) {
         return <PageLoader label="Loading dashboard..." />;
