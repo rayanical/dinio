@@ -182,7 +182,7 @@ def ai_parse_query(query: str, user_profile: Optional[Dict] = None) -> SearchInt
     context_block = "\n".join(user_context_lines) if user_context_lines else "(no profile provided)"
 
     try:
-        response = get_openai_client().beta.chat.completions.parse(
+        response = get_openai_client().chat.completions.parse(
             model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
