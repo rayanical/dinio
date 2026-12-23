@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import verify_internal_user
 from app.core.config import umass_today
 from app.core.database import get_db
-from app.core.rag import rag_answer_stream
+from app.core.rag import rag_answer_stream, rag_event_stream
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -25,6 +25,7 @@ class ChatRequest(BaseModel):
     messages: Optional[List[Dict[str, Any]]] = None
     user_id: Optional[str] = None
     filters: Optional[ManualFilters] = None
+    stream_events: bool = False
 
 
 def _extract_message_text(message: Dict[str, Any]) -> str:
@@ -92,6 +93,21 @@ def chat(
     }
 
     try:
+        if req.stream_events:
+            event_gen = rag_event_stream(
+                query,
+                db,
+                user_id=effective_user_id,
+                history_text=history_text,
+                manual_filters=manual_filters,
+                current_date=umass_today(),
+            )
+            return StreamingResponse(
+                event_gen,
+                media_type="application/x-ndjson",
+                headers=stream_headers,
+            )
+
         stream_gen = rag_answer_stream(
             query,
             db,

@@ -6,7 +6,7 @@ vectors for menu items. These embeddings are used for semantic search.
 """
 
 from typing import List, Optional
-from app.core.openai_client import get_openai_client
+from app.core.openai_client import build_completion_params, get_openai_client
 
 EMBEDDING_MODEL = "text-embedding-3-small"
 EMBEDDING_DIMENSIONS = 1536
@@ -97,7 +97,7 @@ def infer_ingredients_from_name(item_name: str) -> List[str]:
     """
     try:
         response = get_openai_client().chat.completions.create(
-            model="gpt-4o-mini",
+            **build_completion_params(max_tokens=100, temperature=0.2, reasoning_effort="none"),
             messages=[
                 {
                     "role": "system",
@@ -112,8 +112,6 @@ def infer_ingredients_from_name(item_name: str) -> List[str]:
                     "content": f"Menu item: {item_name}",
                 },
             ],
-            temperature=0.2,
-            max_tokens=100,
         )
         content = response.choices[0].message.content or ""
         # Parse comma-separated ingredients

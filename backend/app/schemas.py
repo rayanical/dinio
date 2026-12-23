@@ -28,6 +28,7 @@ class FoodItem(BaseModel):
     id: int
     item: str
     dining_hall: str
+    station: Optional[str] = None
     calories: Optional[float] = None
     serving_size: Optional[str] = None
     fat_g: Optional[float] = None
@@ -54,6 +55,8 @@ class FoodLogCreate(BaseModel):
     meal_type: str 
     calories: float
     protein: Optional[float] = 0.0
+    carbs: Optional[float] = 0.0
+    fat: Optional[float] = 0.0
     date: Optional[str] = None # Accepts "2024-03-20" string from frontend
 
 class CustomGoalUpdate(BaseModel):

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, CheckCircle2, ChefHat, Info, Loader2, RefreshCw } from 'lucide-react';
 import { useSession } from '@/lib/auth-client';
-import { backendApiUrl, getLocalDateString } from '@/lib/api';
+import { backendApiUrl, getCurrentUmassMeal, getLocalDateString } from '@/lib/api';
 import { AppShell } from '@/components/app-shell';
 import { PageLoader } from '@/components/page-loader';
 
@@ -12,6 +12,7 @@ type MealPlanItem = {
     id: number;
     item: string;
     dining_hall: string;
+    station?: string | null;
     calories: number;
     protein: number;
     carbs?: number;
@@ -43,7 +44,7 @@ export default function MealBuilderPage() {
     const [logStatus, setLogStatus] = useState<string | null>(null);
 
     const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateString());
-    const [logMealType, setLogMealType] = useState<string>('Lunch');
+    const [logMealType, setLogMealType] = useState<string>(() => getCurrentUmassMeal());
     const [selectedHall, setSelectedHall] = useState<string>('All');
 
     const [remainingCalories, setRemainingCalories] = useState<number>(0);
@@ -141,6 +142,8 @@ export default function MealBuilderPage() {
                             meal_type: logMealType.toLowerCase(),
                             calories: item.calories,
                             protein: item.protein,
+                            carbs: item.carbs ?? 0,
+                            fat: item.fat ?? 0,
                             date: selectedDate,
                         }),
                     }),
@@ -342,6 +345,7 @@ export default function MealBuilderPage() {
                                                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
                                                         <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-600 text-[11px] font-medium border border-stone-200">
                                                             {item.dining_hall}
+                                                            {item.station ? ` · ${item.station}` : ''}
                                                         </span>
                                                         {item.diet_types?.slice(0, 2).map((dt) => (
                                                             <span

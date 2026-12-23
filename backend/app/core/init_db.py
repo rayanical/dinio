@@ -14,6 +14,7 @@ def map_scraper_data_to_schema(scraped_items):
         lambda: {
             "item": None,
             "dining_hall": None,
+            "station": None,
             "calories": None,
             "serving_size": None,
             "fat_g": None,
@@ -40,6 +41,7 @@ def map_scraper_data_to_schema(scraped_items):
         if grouped[key]["item"] is None:
             grouped[key]["item"] = item["name"]
             grouped[key]["dining_hall"] = item["dining_hall"]
+            grouped[key]["station"] = item.get("station") if item.get("station") != "Unknown" else None
             grouped[key]["calories"] = item.get("calories")
             grouped[key]["serving_size"] = item.get("serving_size")
             grouped[key]["fat_g"] = item.get("fat_g")
@@ -77,6 +79,7 @@ def map_scraper_data_to_schema(scraped_items):
             {
                 "item": data["item"],
                 "dining_hall": data["dining_hall"],
+                "station": data["station"],
                 "calories": data["calories"],
                 "serving_size": data["serving_size"],
                 "fat_g": data["fat_g"],

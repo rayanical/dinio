@@ -12,6 +12,7 @@ load_dotenv(env_path)
 DATABASE_URL = os.getenv("DATABASE_URL")
 DIRECT_DATABASE_URL = os.getenv("DIRECT_DATABASE_URL") or DATABASE_URL
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
 INTERNAL_API_SECRET = os.getenv("INTERNAL_API_SECRET")
 UMASS_TIMEZONE = ZoneInfo(os.getenv("APP_TIMEZONE", "America/New_York"))
 

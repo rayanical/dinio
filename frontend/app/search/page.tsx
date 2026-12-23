@@ -2,9 +2,15 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { AlertCircle, Loader2, Search } from 'lucide-react';
+import { AlertCircle, Check, Loader2, Plus, Search } from 'lucide-react';
 import { useSession } from '@/lib/auth-client';
-import { backendApiUrl, type FilterOptionsDTO, type FoodItemDTO } from '@/lib/api';
+import {
+    backendApiUrl,
+    getCurrentUmassMeal,
+    getLocalDateString,
+    type FilterOptionsDTO,
+    type FoodItemDTO,
+} from '@/lib/api';
 import { BRAND } from '@/lib/brand';
 import { BrandMark } from '@/components/brand-mark';
 import { AppShell } from '@/components/app-shell';
@@ -24,6 +30,37 @@ export default function SearchPage() {
     const [results, setResults] = useState<FoodItemDTO[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [loggingId, setLoggingId] = useState<number | null>(null);
+    const [loggedIds, setLoggedIds] = useState<Set<number>>(() => new Set());
+
+    const handleQuickLog = async (item: FoodItemDTO) => {
+        if (!session?.user?.id) return;
+        setLoggingId(item.id);
+        try {
+            const res = await fetch(backendApiUrl(`users/${session.user.id}/log-food`), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    item_name: item.item,
+                    meal_type: (selectedMeal || getCurrentUmassMeal()).toLowerCase(),
+                    calories: item.calories ?? 0,
+                    protein: item.protein_g ?? 0,
+                    carbs: item.carbs_g ?? 0,
+                    fat: item.fat_g ?? 0,
+                    date: getLocalDateString(),
+                }),
+            });
+            if (res.ok) {
+                setLoggedIds((prev) => {
+                    const next = new Set(prev);
+                    next.add(item.id);
+                    return next;
+                });
+            }
+        } finally {
+            setLoggingId(null);
+        }
+    };
 
     const runSearch = useCallback(
         async (overrides?: {
@@ -270,7 +307,12 @@ export default function SearchPage() {
                         >
                             <div className="space-y-2">
                                 <div className="flex items-start justify-between gap-2">
-                                    <h2 className="font-semibold text-stone-900 text-base leading-snug">{item.item}</h2>
+                                    <div className="min-w-0">
+                                        <h2 className="font-semibold text-stone-900 text-base leading-snug">{item.item}</h2>
+                                        {item.station && (
+                                            <p className="text-xs text-stone-500 mt-0.5">{item.station}</p>
+                                        )}
+                                    </div>
                                     <Badge variant="outline" className="shrink-0">
                                         {item.dining_hall}
                                     </Badge>
@@ -327,6 +369,29 @@ export default function SearchPage() {
                                     <p className="text-[11px] text-stone-500">
                                         Allergens: {item.allergens.join(', ')}
                                     </p>
+                                )}
+                                {session?.user?.id && (
+                                    <div className="pt-1 flex justify-end">
+                                        <button
+                                            type="button"
+                                            onClick={() => handleQuickLog(item)}
+                                            disabled={loggingId === item.id || loggedIds.has(item.id)}
+                                            className={`inline-flex items-center gap-1 h-8 px-3 rounded-lg text-xs font-medium transition-colors ${
+                                                loggedIds.has(item.id)
+                                                    ? 'bg-emerald-50 text-emerald-700'
+                                                    : 'bg-stone-900 text-white hover:bg-[#881C1C]'
+                                            }`}
+                                        >
+                                            {loggingId === item.id ? (
+                                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                            ) : loggedIds.has(item.id) ? (
+                                                <Check className="w-3.5 h-3.5" />
+                                            ) : (
+                                                <Plus className="w-3.5 h-3.5" />
+                                            )}
+                                            {loggedIds.has(item.id) ? 'Logged' : 'Log'}
+                                        </button>
+                                    </div>
                                 )}
                             </div>
                         </article>

@@ -149,10 +149,18 @@ def test_profile_goals_and_food_log_lifecycle(client):
     assert summary["calories"]["target"] == 2900
     assert summary["protein"]["target"] == 180
 
-    # Log food and delete
+    # Log food with 4 macros and delete
     log_res = client.post(
         f"/api/users/{uid}/log-food",
-        json={"item_name": "Tofu Scramble", "meal_type": "Breakfast", "calories": 240, "protein": 22, "date": today_str},
+        json={
+            "item_name": "Tofu Scramble",
+            "meal_type": "Breakfast",
+            "calories": 240,
+            "protein": 22,
+            "carbs": 10,
+            "fat": 12,
+            "date": today_str,
+        },
     )
     assert log_res.status_code == 200
     log_id = log_res.json()["id"]
@@ -160,6 +168,8 @@ def test_profile_goals_and_food_log_lifecycle(client):
     summary_after = client.get(f"/api/users/{uid}/daily-summary", params={"date": today_str}).json()
     assert summary_after["calories"]["total"] == 240
     assert summary_after["protein"]["total"] == 22
+    assert summary_after["carbs"]["total"] == 10
+    assert summary_after["fat"]["total"] == 12
     assert len(summary_after["history"]) == 1
 
     del_res = client.delete(f"/api/users/{uid}/log-food/{log_id}")
@@ -265,6 +275,33 @@ def test_chat_streaming_works_with_and_without_trailing_slash(client):
             )
             assert resp.status_code == 200
             assert resp.text == "Try Grilled Chicken Breast at Worcester."
+
+        # NDJSON event stream mode emits dynamic status, matched items, and deltas.
+        import json
+
+        ev_resp = client.post(
+            "/api/chat",
+            json={
+                "query": "high protein at Worcester",
+                "filters": {"dining_halls": ["Worcester"]},
+                "stream_events": True,
+            },
+        )
+        assert ev_resp.status_code == 200
+        events = [json.loads(line) for line in ev_resp.text.strip().splitlines() if line.strip()]
+        types = [e["type"] for e in events]
+        assert "status" in types
+        assert "items" in types
+        assert "".join(e["text"] for e in events if e["type"] == "delta") == "Try Grilled Chicken Breast at Worcester."
+
+
+def test_food_stats_endpoint(client):
+    resp = client.get("/api/food/stats")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total_items"] == 4
+    assert body["halls"]["Worcester"] == 2
+    assert len(body["sample_items"]) > 0
 
 
 def test_internal_secret_enforces_user_authorization(client, monkeypatch):

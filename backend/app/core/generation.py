@@ -7,7 +7,7 @@ interaction for generating natural language responses.
 
 from typing import Dict, Iterator, List, Optional
 from app.models import DiningHallMenu
-from app.core.openai_client import get_openai_client
+from app.core.openai_client import build_completion_params, get_openai_client
 
 def format_food_item(item: DiningHallMenu) -> str:
     """
@@ -32,8 +32,9 @@ def format_food_item(item: DiningHallMenu) -> str:
     fat_str = f"{item.fat_g:.1f}g" if item.fat_g is not None else "N/A"
     sugar_str = f"{item.sugars_g:.1f}g" if item.sugars_g is not None else "N/A"
     
+    station_line = f"\nStation: {item.station}" if getattr(item, "station", None) else ""
     return f"""Item: {item.item}
-Dining Hall: {item.dining_hall}
+Dining Hall: {item.dining_hall}{station_line}
 Available Today: {availability}
 Calories: {calories_str}
 Protein: {protein_str}
@@ -124,13 +125,11 @@ Instructions:
     
     try:
         stream = get_openai_client().chat.completions.create(
-            model="gpt-4o-mini",
+            **build_completion_params(max_tokens=700, temperature=0.2, reasoning_effort="none"),
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_context}
             ],
-            temperature=0.2,
-            max_tokens=500,
             stream=True,
         )
 

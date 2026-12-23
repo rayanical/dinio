@@ -252,9 +252,10 @@ def retrieve_food_items(
                 user_profile=user_profile,
                 limit=limit,
                 use_semantic=PGVECTOR_AVAILABLE,
-                use_text_to_sql=True,
+                use_text_to_sql=not bool(structured_filters),
                 manual_filters=intent_filters,
                 current_date=resolved_date,
+                parsed_intent=intent,
             )
             if results:
                 return results

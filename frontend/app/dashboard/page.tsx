@@ -433,6 +433,12 @@ export default function DashboardPage() {
                             <div className="grid sm:grid-cols-2 gap-6">
                                 <ProgressBar label="Calories" unit="kcal" summary={summary.calories} />
                                 <ProgressBar label="Protein" unit="g" summary={summary.protein} />
+                                {summary.carbs && (
+                                    <ProgressBar label="Carbs" unit="g" summary={summary.carbs} />
+                                )}
+                                {summary.fat && (
+                                    <ProgressBar label="Fat" unit="g" summary={summary.fat} />
+                                )}
                             </div>
 
                             <HistoryList

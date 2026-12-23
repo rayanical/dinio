@@ -98,6 +98,9 @@ def ensure_schema(target_engine: Optional[Engine] = None) -> None:
 
     if is_postgres:
         with eng.begin() as conn:
+            conn.execute(text("ALTER TABLE dining_hall_menu ADD COLUMN IF NOT EXISTS station VARCHAR"))
+            conn.execute(text("ALTER TABLE diet_history ADD COLUMN IF NOT EXISTS carbs_g DOUBLE PRECISION"))
+            conn.execute(text("ALTER TABLE diet_history ADD COLUMN IF NOT EXISTS fat_g DOUBLE PRECISION"))
             conn.execute(
                 text(
                     "CREATE INDEX IF NOT EXISTS idx_dining_hall_menu_last_updated "

@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS diet_history (
     mealtime VARCHAR NOT NULL,
     calories DOUBLE PRECISION NOT NULL,
     protein_g DOUBLE PRECISION,
+    carbs_g DOUBLE PRECISION,
+    fat_g DOUBLE PRECISION,
     allergens VARCHAR[] NOT NULL DEFAULT '{}',
     diet_types VARCHAR[] NOT NULL DEFAULT '{}'
 );
@@ -56,6 +58,7 @@ CREATE TABLE IF NOT EXISTS dining_hall_menu (
     id SERIAL PRIMARY KEY,
     item VARCHAR NOT NULL,
     dining_hall VARCHAR NOT NULL,
+    station VARCHAR,
     last_updated DATE NOT NULL DEFAULT CURRENT_DATE,
     calories DOUBLE PRECISION,
     serving_size VARCHAR,

@@ -5,7 +5,7 @@ FastAPI backend deployed as a Vercel Python serverless function backed by Neon S
 ## Stack
 
 - FastAPI, Pydantic v2, SQLAlchemy 2, `psycopg[binary]` v3, `pgvector`
-- OpenAI (`gpt-4o-mini` for RAG streaming and query routing, `text-embedding-3-small` for semantic search)
+- OpenAI (`gpt-6-luna` for RAG streaming and query routing, `text-embedding-3-small` for semantic search)
 - BeautifulSoup4 and Requests for UMass Dining scraping
 
 ## Local setup

@@ -6,7 +6,7 @@ from typing import Dict, List, Optional, Literal
 
 from pydantic import BaseModel
 
-from app.core.openai_client import get_openai_client
+from app.core.openai_client import build_completion_params, get_openai_client
 
 logger = logging.getLogger(__name__)
 
@@ -182,14 +182,15 @@ def ai_parse_query(query: str, user_profile: Optional[Dict] = None) -> SearchInt
     context_block = "\n".join(user_context_lines) if user_context_lines else "(no profile provided)"
 
     try:
+        params = build_completion_params(max_tokens=300, temperature=0, reasoning_effort="none")
+        # chat.completions.parse uses max_completion_tokens / reasoning_effort cleanly across GPT-6 and GPT-4.
         response = get_openai_client().chat.completions.parse(
-            model="gpt-4o-mini",
+            **params,
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": f"Query: {query}\nProfile: {context_block}"},
             ],
             response_format=SearchIntent,
-            temperature=0,
         )
         intent: SearchIntent = response.choices[0].message.parsed  # type: ignore
         intent = _apply_portion_scaling(intent)

@@ -83,6 +83,8 @@ class DietHistory(Base):
     mealtime = Column(String, nullable=False)
     calories = Column(Float, nullable=False)
     protein_g = Column(Float, nullable=True)
+    carbs_g = Column(Float, nullable=True)
+    fat_g = Column(Float, nullable=True)
     allergens = Column(StringArray, nullable=False)
     diet_types = Column(StringArray, nullable=False)
     user = relationship("User", back_populates="diet_history")
@@ -106,6 +108,7 @@ class DiningHallMenu(Base):
     id = Column(Integer, primary_key=True, index=True)
     item = Column(String, nullable=False, index=True)
     dining_hall = Column(String, nullable=False, index=True)
+    station = Column(String, nullable=True)
     last_updated = Column(Date, default=func.current_date(), nullable=False, index=True)
 
     calories = Column(Float, nullable=True)

@@ -59,20 +59,22 @@ def _compute_daily_gap(db: Session, user_id: str, target_date: date) -> Dict[str
 
     calories_total = sum(e.calories or 0 for e in entries)
     protein_total = sum(e.protein_g or 0 for e in entries)
+    carbs_total = sum(getattr(e, "carbs_g", 0) or 0 for e in entries)
+    fat_total = sum(getattr(e, "fat_g", 0) or 0 for e in entries)
 
     return {
         "calories_total": calories_total,
         "calories_target": cal_target,
         "protein_total": protein_total,
         "protein_target": protein_target,
-        "carbs_total": 0,
+        "carbs_total": carbs_total,
         "carbs_target": carbs_target,
-        "fat_total": 0,
+        "fat_total": fat_total,
         "fat_target": fat_target,
         "remaining_calories": max(cal_target - calories_total, 0),
         "remaining_protein": max(protein_target - protein_total, 0),
-        "remaining_carbs": carbs_target,
-        "remaining_fat": fat_target,
+        "remaining_carbs": max(carbs_target - carbs_total, 0),
+        "remaining_fat": max(fat_target - fat_total, 0),
     }
 
 
@@ -84,6 +86,7 @@ def _simplify_items(items: List) -> List[Dict]:
                 "id": item.id,
                 "item": item.item,
                 "dining_hall": item.dining_hall,
+                "station": getattr(item, "station", None),
                 "calories": float(item.calories) if item.calories is not None else 0.0,
                 "protein": float(item.protein_g) if item.protein_g is not None else 0.0,
                 "carbs": float(item.carbs_g) if item.carbs_g is not None else 0.0,

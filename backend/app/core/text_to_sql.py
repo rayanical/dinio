@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from app.core.config import umass_today
-from app.core.openai_client import get_openai_client
+from app.core.openai_client import build_completion_params, get_openai_client
 from app.models import DiningHallMenu
 
 logger = logging.getLogger(__name__)
@@ -128,13 +128,11 @@ def generate_sql(
             user_message += "\nFor allergens: use NOT ('Allergen' = ANY(allergens))"
     
     response = get_openai_client().chat.completions.create(
-        model="gpt-4o-mini",
+        **build_completion_params(max_tokens=400, temperature=0, reasoning_effort="none"),
         messages=[
             {"role": "system", "content": SCHEMA_PROMPT},
             {"role": "user", "content": user_message},
         ],
-        temperature=0,
-        max_tokens=400,
     )
 
     sql = response.choices[0].message.content or ""

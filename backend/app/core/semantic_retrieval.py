@@ -7,6 +7,7 @@ based on dietary constraints.
 """
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional, Dict
 from datetime import date
 from sqlalchemy.orm import Session
@@ -28,6 +29,7 @@ def semantic_search(
     dining_hall: Optional[str] = None,
     meal: Optional[str] = None,
     current_date: Optional[date] = None,
+    query_embedding: Optional[List[float]] = None,
 ) -> List[DiningHallMenu]:
     """
     Perform semantic similarity search using pgvector with pre-filtering.
@@ -59,8 +61,9 @@ def semantic_search(
         # Fallback: return empty if pgvector not available
         return []
 
-    # Generate embedding for the query
-    query_embedding = get_embedding(query)
+    # Reuse pre-computed query embedding when supplied (parallelized in hybrid_retrieve)
+    if query_embedding is None:
+        query_embedding = get_embedding(query)
     
     # Format embedding as PostgreSQL array literal
     embedding_literal = "[" + ",".join(map(str, query_embedding)) + "]"
@@ -154,6 +157,7 @@ def hybrid_retrieve(
     use_text_to_sql: bool = True,
     manual_filters: Optional[Dict] = None,
     current_date: Optional[date] = None,
+    parsed_intent=None,
 ) -> List[DiningHallMenu]:
     """
     Hybrid retrieval combining semantic search, text-to-SQL, and structured filters.
@@ -185,18 +189,17 @@ def hybrid_retrieve(
     Returns:
         List of DiningHallMenu items best matching the query.
     """
-    from app.core.text_to_sql import text_to_sql_retrieve
-    from app.core.retrieval import build_sql_filters
+    from app.core.text_to_sql import execute_generated_sql, generate_sql
     from app.core.query_parser import ai_parse_query
+    from app.core.retrieval import _intent_filters_to_dict, resolve_menu_date
 
     results_map: Dict[int, DiningHallMenu] = {}
     scores: Dict[int, float] = {}
 
-    # 1. Parse query to extract hard constraints FIRST
-    # Now we also pass user_profile to include their saved preferences
-    intent = ai_parse_query(query, user_profile=user_profile)
-    from app.core.retrieval import _intent_filters_to_dict
+    # 1. Reuse already-parsed intent when supplied (avoids duplicate OpenAI call)
+    intent = parsed_intent or ai_parse_query(query, user_profile=user_profile)
     parsed_filters = _intent_filters_to_dict(intent)
+    resolved_date = resolve_menu_date(db, current_date)
     
     # Extract hard constraints from the query AND user profile
     query_diets = parsed_filters.get("diets") or []  # e.g., ["Plant Based"] from "vegan comfort food" + user profile
@@ -220,46 +223,64 @@ def hybrid_retrieve(
     # All allergens are hard exclusions (safety)
     all_excluded_allergens = list(set(query_allergies))
 
-    # 2. Try text-to-SQL for structured queries
-    # Pass user_profile so GPT can generate SQL with dietary constraints
-    if use_text_to_sql:
-        sql_items, error = text_to_sql_retrieve(
-            query,
-            db,
-            limit=limit * 2,
-            user_profile=user_profile,
-            current_date=current_date,
-        )
+    # 2. Run external OpenAI calls (SQL generation + query embedding) in parallel,
+    #    keeping SQLAlchemy DB queries strictly on the main thread.
+    generated_sql: Optional[str] = None
+    precomputed_embedding: Optional[List[float]] = None
+
+    should_sql = use_text_to_sql
+    should_embed = use_semantic and PGVECTOR_AVAILABLE
+
+    if should_sql and should_embed:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sql_future = pool.submit(generate_sql, query, user_profile, resolved_date)
+            emb_future = pool.submit(get_embedding, query)
+            try:
+                generated_sql = sql_future.result()
+            except Exception as e:
+                logger.warning("Parallel SQL generation failed: %s", e)
+            try:
+                precomputed_embedding = emb_future.result()
+            except Exception as e:
+                logger.warning("Parallel embedding generation failed: %s", e)
+    elif should_sql:
+        try:
+            generated_sql = generate_sql(query, user_profile=user_profile, filter_date=resolved_date)
+        except Exception as e:
+            logger.warning("SQL generation failed: %s", e)
+    elif should_embed:
+        try:
+            precomputed_embedding = get_embedding(query)
+        except Exception as e:
+            logger.warning("Embedding generation failed: %s", e)
+
+    if generated_sql:
+        sql_items, error = execute_generated_sql(generated_sql, db)
         if not error and sql_items:
-            for i, item in enumerate(sql_items):
-                # Apply hard constraints (diets, allergies) - goals are soft
+            for i, item in enumerate(sql_items[: limit * 2]):
                 if not _passes_hard_constraints(item, query_diets, all_excluded_allergens):
                     continue
                 results_map[item.id] = item
-                # Higher score for earlier results
                 scores[item.id] = 1.0 - (i * 0.02)
 
-    # 3. Semantic search WITH pre-filtering (the key fix)
-    # Only diets, allergies, hall, meal are hard filters - NOT nutritional goals
-    if use_semantic and PGVECTOR_AVAILABLE:
+    # 3. Semantic search WITH pre-filtering (reusing precomputed embedding)
+    if should_embed and precomputed_embedding is not None:
         semantic_items = semantic_search(
             query=query,
             db=db,
             limit=limit * 2,
-            # Pass hard constraints for pre-filtering (diets & allergies only)
             required_diets=query_diets if query_diets else None,
             excluded_allergens=all_excluded_allergens if all_excluded_allergens else None,
             dining_hall=query_hall,
             meal=query_meal,
-            current_date=current_date,
-            # Don't pass min_protein/max_calories - goals are soft preferences
+            current_date=resolved_date,
+            query_embedding=precomputed_embedding,
         )
         for i, item in enumerate(semantic_items):
             if item.id not in results_map:
                 results_map[item.id] = item
                 scores[item.id] = 0.8 - (i * 0.02)
             else:
-                # Boost items that appear in both
                 scores[item.id] += 0.3
 
     # 4. Apply goal-based preferences as SOFT score boosts (not exclusions)

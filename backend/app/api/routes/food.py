@@ -1,10 +1,11 @@
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.retrieval import search_menu_items
+from app.core.retrieval import resolve_menu_date, search_menu_items
 from app.models import DiningHallMenu
 from app.schemas import FoodItem
 
@@ -47,4 +48,48 @@ def get_filter_options(db: Session = Depends(get_db)):
         "dining_halls": dining_halls,
         "meals": DEFAULT_MEALS,
         "diets": DEFAULT_DIETS,
+    }
+
+
+@router.get("/stats")
+def get_menu_stats(db: Session = Depends(get_db)):
+    """Public live menu pulse for the landing page."""
+    latest_date = resolve_menu_date(db)
+    rows = (
+        db.query(DiningHallMenu.dining_hall, func.count(DiningHallMenu.id))
+        .filter(DiningHallMenu.last_updated == latest_date)
+        .group_by(DiningHallMenu.dining_hall)
+        .all()
+    )
+    halls = {hall: count for hall, count in rows if hall}
+    total_items = sum(halls.values())
+
+    sample = (
+        db.query(DiningHallMenu)
+        .filter(
+            DiningHallMenu.last_updated == latest_date,
+            DiningHallMenu.protein_g.isnot(None),
+            DiningHallMenu.calories.isnot(None),
+            DiningHallMenu.calories > 80,
+        )
+        .order_by(DiningHallMenu.protein_g.desc())
+        .limit(4)
+        .all()
+    )
+    return {
+        "total_items": total_items,
+        "halls": halls,
+        "last_updated": latest_date.isoformat() if total_items > 0 else None,
+        "sample_items": [
+            {
+                "id": item.id,
+                "item": item.item,
+                "dining_hall": item.dining_hall,
+                "station": getattr(item, "station", None),
+                "calories": item.calories,
+                "protein_g": item.protein_g,
+                "diet_types": item.diet_types or [],
+            }
+            for item in sample
+        ],
     }

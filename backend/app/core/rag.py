@@ -6,10 +6,11 @@ context, fetches relevant food items from the database, and streams the
 response generation from the LLM.
 """
 
-from typing import Dict, Optional, Iterator, List
+from typing import Any, Dict, Iterator, List, Optional
+import json
 from datetime import date
 from sqlalchemy.orm import Session
-from app.models import User, Goal, DietaryConstraint, DietHistory
+from app.models import DiningHallMenu, User, Goal, DietaryConstraint, DietHistory
 from app.core.config import umass_today
 from app.core.retrieval import retrieve_food_items
 from app.core.generation import generate_answer
@@ -154,3 +155,79 @@ def rag_answer_stream(
         current_date=current_date,
     )
     return generate_answer(query, food_items, user_profile, history_text, daily_status=daily_status)
+
+
+def _serialize_item_card(item: DiningHallMenu) -> Dict[str, Any]:
+    return {
+        "id": item.id,
+        "item": item.item,
+        "dining_hall": item.dining_hall,
+        "station": getattr(item, "station", None),
+        "calories": float(item.calories) if item.calories is not None else None,
+        "protein_g": float(item.protein_g) if item.protein_g is not None else None,
+        "carbs_g": float(item.carbs_g) if item.carbs_g is not None else None,
+        "fat_g": float(item.fat_g) if item.fat_g is not None else None,
+        "diet_types": item.diet_types or [],
+        "availability_today": item.availability_today or [],
+    }
+
+
+def _describe_search_scope(manual_filters: Optional[Dict], user_profile: Optional[Dict]) -> str:
+    halls = (manual_filters or {}).get("dining_halls") or []
+    meals = (manual_filters or {}).get("meals") or []
+    scope_parts: List[str] = []
+    if halls:
+        scope_parts.append(", ".join(halls))
+    else:
+        scope_parts.append("UMass dining halls")
+    if meals:
+        scope_parts.append(" / ".join(meals).lower())
+    scope = " ".join(scope_parts)
+
+    extras: List[str] = []
+    if user_profile:
+        if user_profile.get("diets"):
+            extras.append(", ".join(user_profile["diets"]))
+        if user_profile.get("allergies"):
+            extras.append(f"excluding {', '.join(user_profile['allergies'])}")
+    if extras:
+        return f"Searching {scope} ({'; '.join(extras)})..."
+    return f"Searching {scope}..."
+
+
+def rag_event_stream(
+    query: str,
+    db: Session,
+    user_id: Optional[str] = None,
+    history_text: Optional[str] = None,
+    manual_filters: Optional[Dict] = None,
+    current_date: Optional[date] = None,
+) -> Iterator[str]:
+    """Yield NDJSON lines with dynamic status updates, matched menu cards, and streamed answer deltas."""
+    user_profile = _get_user_profile(db, user_id)
+    daily_status = _get_daily_status(db, user_id, current_date)
+
+    yield json.dumps({"type": "status", "text": _describe_search_scope(manual_filters, user_profile)}) + "\n"
+
+    food_items = retrieve_food_items(
+        query,
+        db,
+        user_profile,
+        limit=10,
+        manual_filters=manual_filters,
+        current_date=current_date,
+    )
+
+    if food_items:
+        cards = [_serialize_item_card(item) for item in food_items[:6]]
+        yield json.dumps({"type": "items", "items": cards}) + "\n"
+        if daily_status and daily_status.get("remaining_calories"):
+            rem_cal = int(round(daily_status["remaining_calories"]))
+            rem_pro = int(round(daily_status["remaining_protein"]))
+            status_msg = f"Found {len(food_items)} dishes — matching to your {rem_cal} kcal / {rem_pro}g protein left..."
+        else:
+            status_msg = f"Found {len(food_items)} matching dishes — drafting recommendation..."
+        yield json.dumps({"type": "status", "text": status_msg}) + "\n"
+
+    for chunk in generate_answer(query, food_items, user_profile, history_text, daily_status=daily_status):
+        yield json.dumps({"type": "delta", "text": chunk}) + "\n"

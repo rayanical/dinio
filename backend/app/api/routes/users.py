@@ -157,6 +157,8 @@ def log_food(
             mealtime=payload.meal_type.strip().lower(),
             calories=payload.calories,
             protein_g=payload.protein or 0.0,
+            carbs_g=payload.carbs or 0.0,
+            fat_g=payload.fat or 0.0,
             allergens=[],
             diet_types=[],
         )
@@ -236,6 +238,8 @@ def get_daily_summary(
 
     calories_total = sum(e.calories or 0 for e in entries)
     protein_total = sum(e.protein_g or 0 for e in entries)
+    carbs_total = sum(getattr(e, "carbs_g", 0) or 0 for e in entries)
+    fat_total = sum(getattr(e, "fat_g", 0) or 0 for e in entries)
 
     history = [
         {
@@ -243,6 +247,8 @@ def get_daily_summary(
             "item": e.item,
             "calories": e.calories,
             "protein": e.protein_g,
+            "carbs": getattr(e, "carbs_g", 0) or 0,
+            "fat": getattr(e, "fat_g", 0) or 0,
             "meal": e.mealtime,
         }
         for e in entries
@@ -254,8 +260,8 @@ def get_daily_summary(
         "goal": goal.goal if goal else None,
         "calories": {"total": calories_total, "target": cal_target},
         "protein": {"total": protein_total, "target": protein_target},
-        "carbs": {"total": 0, "target": carbs_target},
-        "fat": {"total": 0, "target": fat_target},
+        "carbs": {"total": carbs_total, "target": carbs_target},
+        "fat": {"total": fat_total, "target": fat_target},
         "history": history,
     }
 

@@ -17,6 +17,7 @@ import {
 import { useSession } from '@/lib/auth-client';
 import {
     backendApiUrl,
+    getCurrentUmassMeal,
     getLocalDateString,
     type FilterOptionsDTO,
     type FoodItemDTO,
@@ -65,7 +66,7 @@ export default function FoodLogPage() {
     const [minCal, setMinCal] = useState('');
     const [maxCal, setMaxCal] = useState('');
 
-    const [mealType, setMealType] = useState<string>('Dinner');
+    const [mealType, setMealType] = useState<string>(() => getCurrentUmassMeal());
     const [logDate, setLogDate] = useState<string>(() => getLocalDateString());
 
     const totalCalories = dailyLog.reduce((sum, entry) => sum + (entry.calories || 0), 0);
@@ -153,6 +154,8 @@ export default function FoodLogPage() {
                     item_name: item.item,
                     calories: item.calories ?? 0,
                     protein: item.protein_g ?? 0,
+                    carbs: item.carbs_g ?? 0,
+                    fat: item.fat_g ?? 0,
                     meal_type: mealType.toLowerCase(),
                     date: logDate,
                 }),
@@ -452,6 +455,7 @@ export default function FoodLogPage() {
                                                             </h3>
                                                             <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-600 text-[11px] font-medium border border-stone-200">
                                                                 {item.dining_hall}
+                                                                {item.station ? ` · ${item.station}` : ''}
                                                             </span>
                                                         </div>
                                                         <div className="text-sm text-stone-600 flex items-center gap-2 tabular-nums">

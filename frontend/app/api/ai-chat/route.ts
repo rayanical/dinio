@@ -24,6 +24,7 @@ export async function POST(req: Request) {
             messages?: unknown[];
             prompt?: string;
             filters?: { dining_halls?: string[]; meals?: string[] };
+            stream_events?: boolean;
         };
 
         const headers: Record<string, string> = {
@@ -34,18 +35,21 @@ export async function POST(req: Request) {
             headers['X-Internal-Secret'] = process.env.INTERNAL_API_SECRET;
         }
 
+        const streamEvents = Boolean(body.stream_events);
         let payload: Record<string, unknown>;
         if (Array.isArray(body.messages)) {
             payload = {
                 messages: body.messages,
                 user_id: session.user.id,
                 filters: body.filters || null,
+                stream_events: streamEvents,
             };
         } else if (typeof body.prompt === 'string' && body.prompt.trim()) {
             payload = {
                 query: body.prompt.trim(),
                 user_id: session.user.id,
                 filters: body.filters || null,
+                stream_events: streamEvents,
             };
         } else {
             return new Response('No prompt found', { status: 400 });
@@ -69,9 +73,13 @@ export async function POST(req: Request) {
             return new Response('Menu assistant returned an empty response.', { status: 502 });
         }
 
+        const contentType = streamEvents
+            ? 'application/x-ndjson; charset=utf-8'
+            : 'text/plain; charset=utf-8';
+
         return new Response(response.body, {
             headers: {
-                'Content-Type': 'text/plain; charset=utf-8',
+                'Content-Type': contentType,
                 'Cache-Control': 'no-cache, no-transform',
                 'X-Accel-Buffering': 'no',
             },

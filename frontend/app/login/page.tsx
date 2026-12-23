@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AlertCircle, ArrowLeft, Loader2 } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Loader2, Sparkles } from 'lucide-react';
 import { signIn, signUp, useSession } from '@/lib/auth-client';
 import { BRAND } from '@/lib/brand';
 import { BrandMark } from '@/components/brand-mark';
@@ -21,6 +21,7 @@ export default function LoginPage() {
     const [password, setPassword] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [googleLoading, setGoogleLoading] = useState(false);
+    const [demoLoading, setDemoLoading] = useState(false);
     const [googleEnabled, setGoogleEnabled] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -95,6 +96,23 @@ export default function LoginPage() {
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Google sign-in failed.');
             setGoogleLoading(false);
+        }
+    };
+
+    const handleDemoSignIn = async () => {
+        setError(null);
+        setDemoLoading(true);
+        try {
+            const res = await fetch('/api/auth/demo', { method: 'POST' });
+            if (!res.ok) {
+                const body = (await res.json().catch(() => null)) as { detail?: string } | null;
+                throw new Error(body?.detail || 'Could not start demo session.');
+            }
+            router.push('/chat');
+            router.refresh();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not start demo session.');
+            setDemoLoading(false);
         }
     };
 
@@ -244,7 +262,7 @@ export default function LoginPage() {
                             <button
                                 type="button"
                                 onClick={handleGoogleSignIn}
-                                disabled={googleLoading}
+                                disabled={googleLoading || demoLoading}
                                 className="w-full h-11 flex items-center justify-center gap-3 px-4 font-medium text-sm text-stone-700 bg-white border border-stone-300 rounded-lg hover:bg-stone-50 transition-colors disabled:opacity-60"
                             >
                                 {googleLoading ? (
@@ -273,6 +291,22 @@ export default function LoginPage() {
                             </button>
                         </>
                     )}
+
+                    <div className="pt-2 border-t border-stone-100">
+                        <button
+                            type="button"
+                            onClick={handleDemoSignIn}
+                            disabled={demoLoading || submitting || googleLoading}
+                            className="w-full h-11 flex items-center justify-center gap-2 px-4 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 font-medium text-sm transition-colors disabled:opacity-60"
+                        >
+                            {demoLoading ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                                <Sparkles className="w-4 h-4 text-[#881C1C]" />
+                            )}
+                            Try Demo Account (No sign-up)
+                        </button>
+                    </div>
                 </div>
             </div>
         </main>
