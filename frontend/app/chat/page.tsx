@@ -244,6 +244,7 @@ export default function ChatPage() {
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const abortRef = useRef<AbortController | null>(null);
     const msgCounterRef = useRef(0);
+    const chatHydratedRef = useRef(false);
 
     const [messages, setMessages] = useState<ChatMessage[]>(() => [makeWelcomeMessage()]);
     const [input, setInput] = useState('');
@@ -277,13 +278,16 @@ export default function ChatPage() {
             if (cancelled) return;
             try {
                 const raw = window.sessionStorage.getItem(`minuteeats_chat_${userId}`);
-                if (!raw) return;
-                const parsed = JSON.parse(raw) as ChatMessage[];
-                if (Array.isArray(parsed) && parsed.length > 0) {
-                    setMessages(parsed);
+                if (raw) {
+                    const parsed = JSON.parse(raw) as ChatMessage[];
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                        setMessages(parsed);
+                    }
                 }
             } catch {
                 // Ignore malformed storage entries.
+            } finally {
+                chatHydratedRef.current = true;
             }
         });
         return () => {
@@ -292,7 +296,7 @@ export default function ChatPage() {
     }, [userId]);
 
     useEffect(() => {
-        if (!userId || messages.length === 0) return;
+        if (!userId || !chatHydratedRef.current || messages.length === 0) return;
         try {
             window.sessionStorage.setItem(`minuteeats_chat_${userId}`, JSON.stringify(messages.slice(-30)));
         } catch {

@@ -249,6 +249,19 @@ class TestCoreFeatures:
         expect(page.get_by_text("Herb Roasted Turkey Breast")).to_be_visible()
 
         page.get_by_role("button", name="Plate").first.click()
+        plate_btn = page.get_by_role("button", name=re.compile(r"Open My Plate \(1 items\)"))
+        expect(plate_btn).to_be_visible()
+
+        # Verify on 375x812 mobile /chat that the plate indicator does not cover the chat composer.
+        page.set_viewport_size({"width": 375, "height": 812})
+        page.goto(f"{BASE_URL}/chat")
+        expect(page.get_by_role("button", name=re.compile(r"Open My Plate \(1 items\)"))).to_be_visible()
+        composer = page.get_by_placeholder(re.compile("Ask menus"))
+        composer.click()
+        composer.fill("High protein dinner")
+        expect(composer).to_have_value("High protein dinner")
+
+        page.get_by_role("button", name=re.compile(r"Open My Plate \(1 items\)")).click()
         expect(page.get_by_text("My Plate (1)")).to_be_visible()
         page.get_by_role("button", name="Log Plate").click()
         expect(page.get_by_text("Logged 1 item", exact=False)).to_be_visible()

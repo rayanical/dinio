@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, ArrowLeft, Loader2, Sparkles } from 'lucide-react';
-import { signIn, signUp, useSession } from '@/lib/auth-client';
+import { authClient, signIn, signUp, useSession } from '@/lib/auth-client';
 import { BRAND } from '@/lib/brand';
 import { BrandMark } from '@/components/brand-mark';
 import { PageLoader } from '@/components/page-loader';
@@ -108,8 +108,9 @@ export default function LoginPage() {
                 const body = (await res.json().catch(() => null)) as { detail?: string } | null;
                 throw new Error(body?.detail || 'Could not start demo session.');
             }
-            router.push('/chat');
-            router.refresh();
+            await authClient.getSession({ fetchOptions: { cache: 'no-store' } });
+            authClient.$store.notify('$sessionSignal');
+            router.replace('/chat');
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Could not start demo session.');
             setDemoLoading(false);

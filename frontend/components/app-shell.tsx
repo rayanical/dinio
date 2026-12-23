@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { BRAND } from '@/lib/brand';
 import { BrandMark } from '@/components/brand-mark';
+import { PlateHeaderButton } from '@/components/plate-provider';
 import { cn } from '@/lib/utils';
 
 const DESKTOP_NAV = [
@@ -84,6 +85,7 @@ export function AppShell({ children, fullHeight = false }: AppShellProps) {
                     </nav>
 
                     <div className="flex items-center gap-1.5">
+                        <PlateHeaderButton />
                         <Link
                             href="/search"
                             aria-label="Search menus"

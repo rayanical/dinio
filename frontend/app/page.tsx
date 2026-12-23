@@ -17,6 +17,7 @@ import {
     UtensilsCrossed,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { authClient } from '@/lib/auth-client';
 import { backendApiUrl, type MenuStatsDTO } from '@/lib/api';
 import { BRAND } from '@/lib/brand';
 import { BrandMark } from '@/components/brand-mark';
@@ -96,8 +97,9 @@ export default function LandingPage() {
         try {
             const res = await fetch('/api/auth/demo', { method: 'POST' });
             if (res.ok) {
+                await authClient.getSession({ fetchOptions: { cache: 'no-store' } });
+                authClient.$store.notify('$sessionSignal');
                 router.push('/chat');
-                router.refresh();
                 return;
             }
             router.push('/login');

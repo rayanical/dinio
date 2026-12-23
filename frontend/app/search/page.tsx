@@ -25,7 +25,7 @@ import { BRAND } from '@/lib/brand';
 import { BrandMark } from '@/components/brand-mark';
 import { AppShell } from '@/components/app-shell';
 import { Badge } from '@/components/ui/badge';
-import { usePlate } from '@/components/plate-provider';
+import { PlateHeaderButton, usePlate } from '@/components/plate-provider';
 
 const VIBE_EXAMPLES = [
     'spicy high-protein comfort food',
@@ -613,12 +613,15 @@ export default function SearchPage() {
                         <BrandMark size="sm" className="w-8 h-8 rounded-lg" />
                         <span className="font-bold text-stone-900">{BRAND.name}</span>
                     </Link>
-                    <Link
-                        href="/login"
-                        className="h-9 px-4 rounded-lg bg-[#881C1C] text-white text-sm font-medium inline-flex items-center hover:bg-[#6f1616]"
-                    >
-                        Sign In
-                    </Link>
+                    <div className="flex items-center gap-2">
+                        <PlateHeaderButton />
+                        <Link
+                            href="/login"
+                            className="h-9 px-4 rounded-lg bg-[#881C1C] text-white text-sm font-medium inline-flex items-center hover:bg-[#6f1616]"
+                        >
+                            Sign In
+                        </Link>
+                    </div>
                 </div>
             </nav>
             {content}
